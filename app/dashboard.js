@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 // labels or a legend with counts plus a data table.
 export const STATUS_ORDER = ["Open", "In Progress", "Testing", "Completed", "Reopened"];
 export const STATUS_COLORS = { Open: "#2a78d6", "In Progress": "#eda100", Testing: "#6250d6", Completed: "#1baf7a", Reopened: "#eb6834" };
-const INK_ON = { "In Progress": "#0b0b0b" }; // label ink inside a filled block; white elsewhere
+const INK_ON = { "In Progress": "#0b0b0b", Completed: "#062e20", Reopened: "#0b0b0b" }; // label ink inside a filled block (4.5:1 or more); white elsewhere
 const SERIES = { raised: "#2a78d6", completed: "#1baf7a" };
 const PRIORITIES = ["High", "Medium", "Low", "Not set"];
 

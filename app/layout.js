@@ -1,12 +1,16 @@
 import "./globals.css";
 import "./workspace.css";
 import "./chat-bubbles.css";
+import "./refinements.css";
 
 export const metadata = {
   applicationName: "LoopDesk",
   title: "LoopDesk | Team & Project Management",
   description: "One workspace for organizations, projects, teams, meetings, and client requests.",
-  icons: { icon: "/loopdesk-mark.svg", apple: "/loopdesk-mark.svg" },
+  icons: { icon: "/loopdesk-mark.svg", apple: "/icon-192.png" },
+  // Installable app: on iPhone, notifications work once LoopDesk is added to the Home Screen.
+  manifest: "/manifest.webmanifest",
+  appleWebApp: { capable: true, title: "LoopDesk", statusBarStyle: "black-translucent" },
 };
 export const viewport = { width: "device-width", initialScale: 1, themeColor: "#0f1530" };
 export default function RootLayout({ children }) {

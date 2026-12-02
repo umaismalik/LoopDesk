@@ -7,6 +7,7 @@ import { cloudTranscriptionStatus } from "../lib/cloud-transcription";
 import { LiveTranscription, mergeCards } from "../lib/live-transcription";
 import { deleteSession, listSessions } from "../lib/recording-store";
 import Dashboard from "./dashboard";
+import { disablePush, enablePush, pushState as readPushState, registerWorker, syncPush } from "../lib/push-client";
 import { ATTACHMENT_ACCEPT, ATTACHMENT_HINT, attachmentError, DESCRIPTION_CHAR_LIMIT, DESCRIPTION_WORD_LIMIT, descriptionError, wordCount } from "../lib/limits";
 
 // Each screen's code downloads only when that screen is first opened, so sign-in and the dashboard
@@ -240,7 +241,24 @@ const timeAgo = (v) => {
 
 // Top-right notification bell. Admins see pending meeting-edit requests and approve/deny them here;
 // other members see the outcome of their own requests. The bell shakes whenever the unread count rises.
-function NotificationBell({ requests, isAdmin, meId, notice, onReview }) {
+// Turning on laptop / phone notifications for this browser, shown at the top of the bell panel.
+const PUSH_TEXT = {
+  on: ["Laptop & phone alerts are on", "Task updates, tags and assignments pop up here even when LoopDesk is closed."],
+  off: ["Get alerts on this device", "Task updates, tags and new tasks pop up even when LoopDesk is closed."],
+  blocked: ["Alerts are blocked in this browser", "Allow notifications for this site in the browser settings (the lock icon next to the address), then reload."],
+  "ios-install": ["Alerts on iPhone", "Tap Share → Add to Home Screen, open LoopDesk from the Home Screen, then turn alerts on here."],
+  unsupported: ["Alerts not available", "This browser cannot show notifications. Use Chrome, Edge, Firefox or Safari."],
+};
+function PushToggle({ push }) {
+  if (!push?.available) return null;
+  const [title, text] = PUSH_TEXT[push.status] || PUSH_TEXT.unsupported;
+  return <div className={"bell-push " + push.status}>
+    <div><b>{title}</b><span>{text}</span></div>
+    {push.status === "off" && <button type="button" className="btn" disabled={push.busy} onClick={push.onEnable}>{push.busy ? "Turning on…" : "Turn on"}</button>}
+    {push.status === "on" && <em>On</em>}
+  </div>;
+}
+function NotificationBell({ requests, isAdmin, meId, notice, onReview, push }) {
   const [open, setOpen] = useState(false);
   const [ring, setRing] = useState(false);
   const [seen, setSeen] = useState(() => {
@@ -287,7 +305,8 @@ function NotificationBell({ requests, isAdmin, meId, notice, onReview }) {
         {unread > 0 && <span className="bell-count">{unread > 9 ? "9+" : unread}</span>}
       </button>
       {open && <div className="bell-panel" role="dialog" aria-label="Notifications">
-        <div className="bell-head"><b>Notifications</b><span>{isAdmin ? `${items.length} pending` : "Meeting edit access"}</span></div>
+        <div className="bell-head"><b>Notifications</b><span>{isAdmin ? `${items.length} pending` : "Alerts & requests"}</span></div>
+        <PushToggle push={push} />
         {notice && <div className="bell-notice" role="status">{notice}</div>}
         <div className="bell-list">
           {items.map((r) => (
@@ -401,6 +420,10 @@ export default function Page() {
   const [meetingVoiceError, setMeetingVoiceError] = useState("");
   const [meetingBusy, setMeetingBusy] = useState(false);
   const [googleCalendarConfigured, setGoogleCalendarConfigured] = useState(false);
+  // Laptop / phone notifications: the server's public key and this browser's state.
+  const [pushKey, setPushKey] = useState("");
+  const [pushStatus, setPushStatus] = useState("unsupported");
+  const [pushBusy, setPushBusy] = useState(false);
   const [googleCalendarConnected, setGoogleCalendarConnected] = useState(false);
   const [googleCalendarEmail, setGoogleCalendarEmail] = useState("");
   const [recordingState, setRecordingState] = useState("idle");
@@ -459,7 +482,7 @@ export default function Page() {
   // Workspace fields shared by a full load and a silent live refresh. A live refresh never touches the
   // current view, forms the user is typing in, or the page they are on.
   const applyWorkspace = useCallback((data) => {
-      setMe(data.me); setIsPlatformAdmin(!!data.isPlatformAdmin); setCanUseMeetings(data.canUseMeetings === undefined ? data.me.role !== "Client" : data.canUseMeetings); setCanManageMeetings(!!data.canManageMeetings); setMeetingEditAccess(!!data.meetingEditAccess); setMeetingEditAccessExpiresAt(data.meetingEditAccessExpiresAt || null); setMeetingEditRequests(data.meetingEditRequests || []); setGoogleCalendarConfigured(!!data.googleCalendarConfigured); setGoogleCalendarConnected(!!data.googleCalendarConnected); setGoogleCalendarEmail(data.googleCalendarEmail || ""); setNameAliases(data.nameAliases || {}); setProjects(data.projects || []); setOrganizations(data.organizations || []); setProjectId(data.projectId); localStorage.setItem("rw-project", data.projectId);
+      setMe(data.me); setIsPlatformAdmin(!!data.isPlatformAdmin); setCanUseMeetings(data.canUseMeetings === undefined ? data.me.role !== "Client" : data.canUseMeetings); setCanManageMeetings(!!data.canManageMeetings); setMeetingEditAccess(!!data.meetingEditAccess); setMeetingEditAccessExpiresAt(data.meetingEditAccessExpiresAt || null); setMeetingEditRequests(data.meetingEditRequests || []); setGoogleCalendarConfigured(!!data.googleCalendarConfigured); setPushKey(data.pushPublicKey || ""); setGoogleCalendarConnected(!!data.googleCalendarConnected); setGoogleCalendarEmail(data.googleCalendarEmail || ""); setNameAliases(data.nameAliases || {}); setProjects(data.projects || []); setOrganizations(data.organizations || []); setProjectId(data.projectId); localStorage.setItem("rw-project", data.projectId);
       setTickets(data.tickets); setTicketOffset(data.ticketPagination?.offset || 0); setTicketTotal(data.ticketPagination?.total ?? data.tickets.length); setTicketHasMore(!!data.ticketPagination?.hasMore); setMembers(data.members); setInvites(data.invites || []);
   }, []);
   // The real totals behind the sidebar counts, read in the background. The screens themselves load
@@ -485,7 +508,11 @@ export default function Page() {
     // Nobody is signed in on this browser: show the sign-in form at once. The server check below
     // still runs and switches to first-time setup when the workspace has no accounts yet.
     if (!k) setScreen((current) => current === "loading" ? "login" : current);
-    const cached = k ? readWorkspaceCache(k, requestedProject) : null;
+    // The saved copy only speeds up opening the app or another project. When this project is already
+    // on screen (a reload after saving a ticket, for example), the older copy would briefly hide
+    // what was just saved, so wait for the server instead.
+    const onScreen = liveRef.current?.screen === "app" && !!selectedProject && liveRef.current?.projectId === selectedProject;
+    const cached = k && !onScreen ? readWorkspaceCache(k, requestedProject) : null;
     if (cached) applyDb(cached, { fromCache: true });
     const r = await api("db", null, k, selectedProject);
     if (r.loginRequired) { if (k) clearSession(); return setScreen((current) => ["loading", "app"].includes(current) ? "login" : current); }
@@ -594,7 +621,7 @@ export default function Page() {
   // Every 5 seconds (while the tab is visible) ask the server for the project's change version. When
   // someone changes anything, quietly reload what is on screen; nobody has to press refresh.
   const liveRef = useRef({});
-  liveRef.current = { key, projectId, view, ticketOffset, fileOffset, auditOffset, meetingOffset, meetingMonth, meetingSelected, role: me?.role, meId: me?.id, members, canUseMeetings };
+  liveRef.current = { screen, key, projectId, view, ticketOffset, fileOffset, auditOffset, meetingOffset, meetingMonth, meetingSelected, role: me?.role, meId: me?.id, members, canUseMeetings };
   const silentRefresh = useCallback(async () => {
     const c = liveRef.current;
     if (!c.key || !c.projectId) return;
@@ -643,6 +670,23 @@ export default function Page() {
     document.addEventListener("visibilitychange", onVisible);
     return () => { stopped = true; clearTimeout(timer); document.removeEventListener("visibilitychange", onVisible); };
   }, [screen, key, projectId, silentRefresh]);
+  // Laptop / phone notifications: the service worker is registered once signed in, and a browser that
+  // already allowed notifications is (re)linked to whoever is signed in, without asking again.
+  const savePushOnServer = useCallback((subscription) => api("push-subscribe", { subscription }, key, projectId), [key, projectId]);
+  useEffect(() => {
+    if (screen !== "app" || !key || !projectId) return;
+    let active = true;
+    registerWorker().then(() => pushKey ? syncPush(pushKey, savePushOnServer) : readPushState())
+      .catch(() => readPushState()).then((state) => { if (active) setPushStatus(state); });
+    return () => { active = false; };
+  }, [screen, key, pushKey, me?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const turnOnPush = async () => {
+    setPushBusy(true);
+    try { setPushStatus(await enablePush(pushKey, savePushOnServer)); }
+    catch (error) { alert(error.message || "Could not turn on notifications"); setPushStatus(await readPushState()); }
+    finally { setPushBusy(false); }
+  };
+  const stopPush = () => disablePush((endpoint) => api("push-unsubscribe", { endpoint }, key, projectId));
   // Desktop notification for a chat message from someone else while the chat is not on screen
   // (only after the person turned notifications on in Team Chat).
   const chatSeenRef = useRef({});
@@ -1573,7 +1617,7 @@ export default function Page() {
     <div className="gate"><div className="modal">
       <div className="brand dk"><span className="brand-mark"><img src="/loopdesk-mark.svg" alt="" /></span><div><b>LoopDesk</b><small>Team &amp; project management</small></div></div>
       {screen === "loading" && <p>Loading...</p>}
-      {screen === "suspended" && <div className="signup-sent"><span className="signup-mail" aria-hidden="true">⏸</span><h2>Workspace paused</h2><p>{msg || "This company workspace is suspended."}</p><div className="acts end"><button type="button" className="btn alt" onClick={async () => { await api("logout", {}, key); clearSession(); location.reload(); }}>Sign out</button></div></div>}
+      {screen === "suspended" && <div className="signup-sent"><span className="signup-mail" aria-hidden="true">⏸</span><h2>Workspace paused</h2><p>{msg || "This company workspace is suspended."}</p><div className="acts end"><button type="button" className="btn alt" onClick={async () => { await stopPush(); await api("logout", {}, key); clearSession(); location.reload(); }}>Sign out</button></div></div>}
       {screen === "verifying" && <div className="signup-wait"><span className="signup-spinner" /><p>Confirming your email and creating your workspace…</p></div>}
       {screen === "signupSent" && (<div className="signup-sent">
         <span className="signup-mail" aria-hidden="true">✉</span>
@@ -1661,7 +1705,7 @@ export default function Page() {
           setView(k);
         }}>{l}{k === "platform" ? null : k === "chat" ? chatUnread > 0 && <em className="nav-unread">{chatUnread > 9 ? "9+" : chatUnread}</em> : k !== "meeting-notes" && <em>{k === "files" ? fileTotal : k === "activity" ? auditTotal : k === "team" ? members.length : k === "meetings" ? meetingTotal : k === "all" ? (ticketTypeTotals ? ticketTotal : tickets.length) : ticketTypeTotals && (k === "issue" || k === "feature") ? ticketTypeTotals[k] : tickets.filter((t) => k === "portal" || t.type === k).length}</em>}</button>))}
         <button className={"nav ghost " + (view === "account" ? "on" : "")} onClick={() => { setAmsg(""); setView("account"); }}>My account</button>
-        <button className="nav ghost" onClick={async () => { await api("logout", {}, key); clearSession(); location.reload(); }}>Sign out</button>
+        <button className="nav ghost" onClick={async () => { await stopPush(); await api("logout", {}, key); clearSession(); location.reload(); }}>Sign out</button>
       </aside>
       <main className={"main" + (view === "chat" ? " chat-mode" : "")}>
         <div className="mobile-bar">
@@ -1679,7 +1723,7 @@ export default function Page() {
               {view !== "feature" && <button className="btn" onClick={() => setModal(blank("issue"))}>+ New Issue</button>}
             </div>}
             <span className="live-dot" title="Live: changes from your team appear automatically">Live</span>
-            {!client && <NotificationBell requests={meetingEditRequests.filter((item) => item.projectId === projectId)} isAdmin={!!admin} meId={me.id} notice={dashboardNotice} onReview={reviewMeetingEditRequest} />}
+            {!client && <NotificationBell requests={meetingEditRequests.filter((item) => item.projectId === projectId)} isAdmin={!!admin} meId={me.id} notice={dashboardNotice} onReview={reviewMeetingEditRequest} push={{ available: !!pushKey, status: pushStatus, busy: pushBusy, onEnable: turnOnPush }} />}
           </div>
         </header>}
 
@@ -1920,11 +1964,11 @@ export default function Page() {
               </aside>
             </div>
           </div>}
-        </section>) : view === "meeting-notes" ? <MeetingNotes projectId={projectId} keyValue={key} members={members} canDelete={admin} canManageContent={!!me && ["Admin", "Collaborator"].includes(me.role)} me={me} onAccessChange={handleMeetingAccessChange} refreshKey={liveVersion} openTarget={meetingTaskTarget} onTargetOpened={() => setMeetingTaskTarget(null)} /> : view === "portal" ? (<section className="panel"><div className="wrap"><table className="tm"><thead><tr><th>ID</th><th>Ticket</th><th>Type</th><th>Raised</th><th>Status</th><th>Completed</th><th className="ra-h">Actions</th></tr></thead><tbody>
+        </section>) : view === "meeting-notes" ? <MeetingNotes projectId={projectId} keyValue={key} members={members} canDelete={admin} canManageContent={!!me && ["Admin", "Collaborator"].includes(me.role)} me={me} onAccessChange={handleMeetingAccessChange} refreshKey={liveVersion} openTarget={meetingTaskTarget} onTargetOpened={() => setMeetingTaskTarget(null)} /> : view === "portal" ? (<section className="panel"><div className="wrap"><table className="tm ticket-cards"><thead><tr><th>ID</th><th>Ticket</th><th>Type</th><th>Raised</th><th>Status</th><th>Completed</th><th className="ra-h">Actions</th></tr></thead><tbody>
           {[...tickets].sort((a, b) => (b.date || "").localeCompare(a.date || "")).map((t) => (<tr key={t.id}>
-            <td><b className={"id " + t.type}>{t.clientRef || t.id}</b></td><td className="tt">{t.title}</td><td>{t.type === "issue" ? "Issue" : "Feature"}</td><td className="nw">{fmt(t.date)}</td>
-            <td><span className={"pill st " + t.status.replace(" ", "")}>{t.status}</span></td><td className="nw">{fmt(t.closed)}</td>
-            <td className="ra"><div className="row-actions">
+            <td className="tc-id"><b className={"id " + t.type}>{t.clientRef || t.id}</b></td><td className="tt tc-title">{t.title}</td><td data-label="Type">{t.type === "issue" ? "Issue" : "Feature"}</td><td className="nw" data-label="Raised">{fmt(t.date)}</td>
+            <td data-label="Status"><span className={"pill st " + t.status.replace(" ", "")}>{t.status}</span></td><td className="nw" data-label="Completed">{fmt(t.closed)}</td>
+            <td className="ra tc-actions"><div className="row-actions">
               {t.status === "Completed"
                 ? <button className="ic reopen" title="Not satisfied? Reopen this ticket" onClick={() => reopen(t)}>Reopen</button>
                 : <button className="ic" title="Edit" aria-label="Edit" onClick={() => setModal({ ...t })}><Ic d={PEN} /></button>}
@@ -1946,7 +1990,7 @@ export default function Page() {
               <label>Confirm new password<input required type="password" minLength={8} autoComplete="new-password" {...A("confirm")} /></label></div>
               <p className="note">8+ characters with at least one letter and one number.</p>
               <div className="acts end"><button type="button" className="btn alt" onClick={() => { setPwOpen(false); setAmsg(""); }}>Cancel</button><button className="btn">Update password</button></div></form>}
-            <div className="acts"><button className="btn alt" onClick={async () => { if (confirm("Sign out of all devices?")) { await api("logoutall", {}, key); clearSession(); location.reload(); } }}>Sign out of all devices</button></div>
+            <div className="acts"><button className="btn alt" onClick={async () => { if (confirm("Sign out of all devices?")) { await stopPush(); await api("logoutall", {}, key); clearSession(); location.reload(); } }}>Sign out of all devices</button></div>
             {amsg && <p className="err">{amsg}</p>}</div>
         </section>) : view === "files" ? (<section className="panel files-page">
           <div className="subtabs" role="tablist">{CATS.map((c, i) => (<button key={c} role="tab" aria-selected={fc === i} className={"tab " + (fc === i ? "on" : "")} onClick={() => setFc(i)}>{c}<em>{files.filter((x) => x.cat === c).length}</em></button>))}</div>
@@ -1972,7 +2016,7 @@ export default function Page() {
               <td className="ra files-actions">{a.url ? <a className="ic" href={fh(a)} target="_blank" rel="noreferrer">Open link</a> : <button type="button" className="ic" onClick={() => openFile(a)}>Download</button>}{canDeleteFiles && <button type="button" className="ic dl" aria-label={"Delete " + a.name} onClick={() => confirm("Delete " + a.name + "?") && adm("filedel", { id: a.id })}><Ic d={TRASH} /></button>}</td></tr>))}
             </tbody></table></div> : <div className="files-empty"><span className="files-drop-icon"><Ic d={CLIP} /></span><b>No files in {CATS[fc]} yet</b><span>Upload a file or add a link above. Ticket attachments appear here too.</span></div>}
           <div className="tools"><span className="note">Showing {files.length ? fileOffset + 1 : 0}–{fileOffset + files.length} of {fileTotal} files</span><button className="btn alt" disabled={!fileOffset || fileLoading} onClick={() => loadFilePage(Math.max(0, fileOffset - 100))}>Previous</button><button className="btn alt" disabled={!fileHasMore || fileLoading} onClick={() => loadFilePage(fileOffset + 100)}>{fileLoading ? "Loading…" : "Next"}</button></div>
-        </section>) : view === "platform" && isPlatformAdmin ? <PlatformConsole keyValue={key} /> : view === "activity" ? <ActivityLog audit={audit} offset={auditOffset} total={auditTotal} hasMore={auditHasMore} loading={auditLoading} onPage={loadAuditPage} /> : view === "chat" ? <TeamChat key={projectId} projectId={projectId} keyValue={key} me={me} members={members} projectName={activeProject?.name || ""} organizationName={activeOrganization?.name || ""} pulseChannels={pulseChannels} lastRead={chatRead} onRead={markChatRead} onOpenTicket={openTicket} /> : view === "team" ? (<>
+        </section>) : view === "platform" && isPlatformAdmin ? <PlatformConsole keyValue={key} onCompanyDeleted={() => load(key)} /> : view === "activity" ? <ActivityLog audit={audit} offset={auditOffset} total={auditTotal} hasMore={auditHasMore} loading={auditLoading} onPage={loadAuditPage} /> : view === "chat" ? <TeamChat key={projectId} projectId={projectId} keyValue={key} me={me} members={members} projectName={activeProject?.name || ""} organizationName={activeOrganization?.name || ""} pulseChannels={pulseChannels} lastRead={chatRead} onRead={markChatRead} onOpenTicket={openTicket} /> : view === "team" ? (<>
           {admin && (<section className="panel"><h3>Invite a member to {activeProject?.name}</h3>
             <p className="note">This invitation is for <b>{activeProject?.name}</b> only. Members can have different roles in other projects.</p>
             <form className="tools" onSubmit={sendInvite}>
@@ -1984,20 +2028,20 @@ export default function Page() {
               <button className="ic" onClick={() => navigator.clipboard.writeText(location.origin + "/?invite=" + i.token)}>Copy link</button>
               <button className="ic dl" onClick={() => adm("remove", { token: i.token })}>Revoke</button></div>))}
           </section>)}
-          <section className="panel"><div className="wrap"><table className="tm"><thead><tr><th>Name</th><th>Email</th><th>Phone</th><th>Role</th><th>Status</th><th></th></tr></thead><tbody>
-            {members.map((m) => (<tr key={m.id}><td className="tt">{m.name}</td><td>{m.email}</td><td>{m.phone || "-"}</td>
-              <td><select disabled={!admin || m.id === me.id} value={m.role} onChange={(e) => adm("role", { id: m.id, role: e.target.value })}>{ROLES.map((r) => <option key={r}>{r}</option>)}</select></td>
-              <td><span className={"pill " + (m.status === "disabled" ? "Low" : "rDeveloper")}>{m.status === "disabled" ? "Disabled" : "Active"}</span></td>
-              <td className="ra">{admin && m.id !== me.id && (<>
+          <section className="panel"><div className="wrap"><table className="tm ticket-cards team-cards"><thead><tr><th>Name</th><th>Email</th><th>Phone</th><th>Role</th><th>Status</th><th></th></tr></thead><tbody>
+            {members.map((m) => (<tr key={m.id}><td className="tt tc-title">{m.name}</td><td data-label="Email">{m.email}</td><td data-label="Phone">{m.phone || "-"}</td>
+              <td data-label="Role"><select disabled={!admin || m.id === me.id} value={m.role} onChange={(e) => adm("role", { id: m.id, role: e.target.value })}>{ROLES.map((r) => <option key={r}>{r}</option>)}</select></td>
+              <td data-label="Status"><span className={"pill " + (m.status === "disabled" ? "Low" : "rDeveloper")}>{m.status === "disabled" ? "Disabled" : "Active"}</span></td>
+              <td className="ra tc-wide">{admin && m.id !== me.id && (<>
                 <button className="ic" onClick={async () => { const r = await api("adminreset", { id: m.id }, key, projectId); setMsg(r.sent ? "Reset link emailed to " + m.email : (r.emailError || "Email could not be sent.") + " Send this link to " + m.name + ": " + r.link); }}>Reset password</button>
                 <button className="ic" onClick={() => adm("status", { id: m.id, disabled: m.status !== "disabled" })}>{m.status === "disabled" ? "Enable" : "Disable"}</button>
-                <button className="ic dl" onClick={() => confirm("Remove " + m.name + "?") && adm("remove", { id: m.id })}><Ic d={TRASH} /></button></>)}</td></tr>))}
+                <button className="ic dl" aria-label={"Remove " + m.name} title="Remove from project" onClick={() => confirm("Remove " + m.name + "?") && adm("remove", { id: m.id })}><Ic d={TRASH} /></button></>)}</td></tr>))}
           </tbody></table></div>
           <p className="note">Roles and team membership apply only to {activeProject?.name} in {activeOrganization?.name}. Admin and Collaborator: full access to tickets (create, edit, assign, change status, delete). Developer: sees only the tickets assigned to them or raised by them (with their attachments and meeting-note tasks), can create tickets and edit or change the status of their own tickets; cannot reassign or delete. Assignees are emailed the full task when they are assigned. For meeting cards, saved meeting notes, and task details, only Admins and Collaborators can edit; other team members can change status on tasks assigned to them or request one-hour admin-approved edit access. Client: sees only tickets they raised in this project; can create, update, reopen and delete them.</p></section>
         </>) : (<>
           {view === "all" ? <Dashboard key={projectId} apiGet={(path) => api(path, null, key, projectId)} members={members} projectName={activeProject?.name || ""} onOpenTicket={openTicket} refreshKey={liveVersion} /> : (
           <section className="panel">
-            <div className="tools">
+            <div className="tools ticket-filters">
               <input placeholder="Search by ID, title, details..." value={q} onChange={(e) => setQ(e.target.value)} />
               <select value={fm} onChange={(e) => setFm(e.target.value)}><option value="">All months</option>{months.map((m) => <option key={m} value={m}>{ml(m)}</option>)}</select>
               <select value={fs} onChange={(e) => setFs(e.target.value)}><option value="">All statuses</option>{STATUS.map((s) => <option key={s}>{s}</option>)}</select>
@@ -2007,19 +2051,19 @@ export default function Page() {
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3" /></svg>Export CSV</button>
             </div>
             <p className="note">Showing {tickets.length ? ticketOffset + 1 : 0}–{ticketOffset + tickets.length} of {ticketTotal} tickets. Search and filters apply to this page.{me.role === "Developer" && " You see only the tickets assigned to you or raised by you."}</p>
-            <div className="wrap"><table>
+            <div className="wrap"><table className="ticket-cards">
               <thead><tr><th>ID</th><th>Ticket</th><th>Raised</th><th>Priority</th><th>Assignee</th><th>Release</th><th>Status</th><th>Completed</th><th className="ra-h">Actions</th></tr></thead>
               <tbody>
                 {rows.map((t) => (<tr key={t.id}>
-                    <td><b className={"id " + t.type}>{t.id}</b></td>
-                    <td><div className="tt">{t.title}</div>{t.docutect && <div className="dt-tags"><span className="dt-badge" title={t.docutect.email ? `Raised in DocuTect by ${t.docutect.user || t.docutect.email} (${t.docutect.email})` : "Raised in DocuTect"}>DocuTect{t.docutect.org ? " · " + t.docutect.org : ""}</span>{t.docutect.label && <span className="dt-label">{t.docutect.label}</span>}{t.docutect.blocking && <span className="dt-label block">Blocking</span>}</div>}</td>
-                    <td className="nw">{fmt(t.date)}<div className="dd">{t.by}</div></td>
-                    <td>{t.by === "Client" ? <select className={"psel " + (t.priority || "none")} disabled={!canEditTicket(t)} value={t.priority || ""} onChange={(e) => patch(t.id, { priority: e.target.value })}><option value="">Set priority</option>{PRIO.map((x) => <option key={x}>{x}</option>)}</select> : <span className={"pill " + t.priority}>{t.priority}</span>}</td>
-                    <td><Assign t={t} members={members.filter((x) => x.role !== "Client")} can={manager} onChange={(v) => patch(t.id, { assignees: v })} /></td>
-                    <td className="nw">{t.version || "-"}<div className="dd">{fmt(t.deployed)}</div></td>
-                    <td><select className={"st " + t.status.replace(" ", "")} disabled={!canEditTicket(t)} title={canEditTicket(t) ? undefined : "Only the assignee, an admin or a collaborator can change this"} value={t.status} onChange={(e) => setStatus(t, e.target.value)}>{STATUS.map((s) => <option key={s}>{s}</option>)}</select></td>
-                    <td className="nw">{fmt(t.closed)}{t.deadline && <div className="dd">Due {fmt(t.deadline)}</div>}</td>
-                    <td className="ra"><div className="row-actions">
+                    <td className="tc-id"><b className={"id " + t.type}>{t.id}</b></td>
+                    <td className="tc-title"><div className="tt">{t.title}</div>{t.docutect && <div className="dt-tags"><span className="dt-badge" title={t.docutect.email ? `Raised in DocuTect by ${t.docutect.user || t.docutect.email} (${t.docutect.email})` : "Raised in DocuTect"}>DocuTect{t.docutect.org ? " · " + t.docutect.org : ""}</span>{t.docutect.label && <span className="dt-label">{t.docutect.label}</span>}{t.docutect.blocking && <span className="dt-label block">Blocking</span>}</div>}</td>
+                    <td className="nw" data-label="Raised">{fmt(t.date)}<div className="dd">{t.by}</div></td>
+                    <td data-label="Priority">{t.by === "Client" ? <select className={"psel " + (t.priority || "none")} disabled={!canEditTicket(t)} value={t.priority || ""} onChange={(e) => patch(t.id, { priority: e.target.value })}><option value="">Set priority</option>{PRIO.map((x) => <option key={x}>{x}</option>)}</select> : <span className={"pill " + t.priority}>{t.priority}</span>}</td>
+                    <td data-label="Assignee"><Assign t={t} members={members.filter((x) => x.role !== "Client")} can={manager} onChange={(v) => patch(t.id, { assignees: v })} /></td>
+                    <td className="nw" data-label="Release">{t.version || "-"}<div className="dd">{fmt(t.deployed)}</div></td>
+                    <td data-label="Status"><select className={"st " + t.status.replace(" ", "")} disabled={!canEditTicket(t)} title={canEditTicket(t) ? undefined : "Only the assignee, an admin or a collaborator can change this"} value={t.status} onChange={(e) => setStatus(t, e.target.value)}>{STATUS.map((s) => <option key={s}>{s}</option>)}</select></td>
+                    <td className="nw" data-label="Completed">{fmt(t.closed)}{t.deadline && <div className="dd">Due {fmt(t.deadline)}</div>}</td>
+                    <td className="ra tc-actions"><div className="row-actions">
                       <button className="ic" title="View details and attachments" aria-label="View details" onClick={() => setDetail(t.id)}><Ic d={EYE} /></button>
                       <button className={"ic" + (canEditTicket(t) ? "" : " ghost-slot")} title="Edit" aria-label="Edit" disabled={!canEditTicket(t)} aria-hidden={!canEditTicket(t)} tabIndex={canEditTicket(t) ? 0 : -1} onClick={() => setModal({ ...t })}><Ic d={PEN} /></button>
                       <button className="ic dl" disabled={!canDel(t)} title={canDel(t) ? "Delete" : "Only admins and collaborators can delete tickets"} aria-label="Delete" onClick={() => del(t)}><Ic d={TRASH} /></button>

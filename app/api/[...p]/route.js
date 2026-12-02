@@ -2,12 +2,13 @@ import path from "path";
 import crypto from "crypto";
 import { SEED } from "../../../lib/seed";
 import { sendEmail } from "../../../lib/email";
-import { getWorkspaceMemberCount, loadDb, loadLoginDb, loadPublicFlowDb, loadProjectTicketIds, loadClientTickets, deleteTicketFiles, loadTicketSummaries, loadTicketAccess, loadMeetingTaskRows, saveDb, createLoginSession, putFile, getFile, delFile, remote } from "../../../lib/store";
+import { getWorkspaceMemberCount, loadDb, loadLoginDb, loadPublicFlowDb, loadProjectTicketIds, loadClientTickets, deleteTicketFiles, loadTicketSummaries, loadTicketAccess, loadMeetingTaskRows, saveDb, createLoginSession, putFile, getFile, delFile, remote, savePushSubscription, removePushSubscriptions } from "../../../lib/store";
 import { check } from "../../../lib/reminders";
 import { carriedOverTasks, monthlyReport, rowsOfNotes } from "../../../lib/meeting-report";
 import { liveRequest, bumpProjectVersion } from "../../../lib/live-api";
 import { meetingAiRequest } from "../../../lib/meeting-ai";
 import { signupRequest } from "../../../lib/signup-api";
+import { cleanSubscription, pushPublicKey, pushToMembers } from "../../../lib/push";
 import { CHILD_KINDS, loadOrgMeta, organizationPath, organizationUsage, removeOrgMeta, saveOrgMeta, tenantSuspended } from "../../../lib/tenant-store";
 import { isPlatformAdmin, platformRequest } from "../../../lib/platform-api";
 import { attachmentError, attachmentKind, descriptionError } from "../../../lib/limits";
@@ -201,13 +202,32 @@ const visibleFiles = (files, tickets, member) => !limitedToOwnTickets(member) ? 
   const ticket = tickets.find((t) => t.id === file.ticket);
   return !ticket || ownsTicket(ticket, member.id);
 });
-// Meeting-note action items: a Developer sees only the ones assigned to them.
-// A team member may add their own tasks to a meeting note. They can edit or remove such a task for
-// 24 hours after adding it; after that only its status, while an Admin or Collaborator can still edit it.
-const OWN_TASK_EDIT_MS = 24 * 60 * 60 * 1000;
-const ownTaskEditable = (task, memberId) => !!task && task.createdBy === memberId && task.assigneeId === memberId &&
-  Date.now() - new Date(task.createdAt || 0).getTime() < OWN_TASK_EDIT_MS;
-const visibleNote = (note, member) => limitedToOwnTickets(member) ? { ...note, tasks: (note.tasks || []).filter((task) => task.assigneeId === member.id) } : note;
+// Meeting notes for a Developer: only the tasks assigned to them or that they were tagged on, and only
+// their own member card; other members' tasks and updates stay private. Admins and Collaborators see all.
+const taskVisibleTo = (task, member) => !limitedToOwnTickets(member) || task.assigneeId === member.id || (task.mentions || []).includes(member.id);
+const visibleNote = (note, member) => limitedToOwnTickets(member) ? {
+  ...note,
+  tasks: (note.tasks || []).filter((task) => taskVisibleTo(task, member)),
+  participantSummaries: (note.participantSummaries || []).filter((card) => card.memberId === member.id),
+} : note;
+// Opens one task in Meeting Notes (emails use the full address, notifications the path).
+const meetingTaskLink = (site, note, task, projectId) => `${site || ""}/?meeting-task=${encodeURIComponent(task.id)}&note=${encodeURIComponent(note.id)}&month=${encodeURIComponent(String(note.date || "").slice(0, 7))}&project=${encodeURIComponent(projectId || "")}`;
+// What a member changed on a task, in words for the email and notification.
+const taskChangeLines = (before, after) => {
+  if (!before) return [];
+  const lines = [];
+  if (before.title !== after.title) lines.push(`Title: "${before.title}" → "${after.title}"`);
+  if ((before.status || "Open") !== (after.status || "Open")) lines.push(`Status: ${before.status || "Open"} → ${after.status || "Open"}`);
+  if ((before.priority || "Medium") !== (after.priority || "Medium")) lines.push(`Priority: ${before.priority || "Medium"} → ${after.priority || "Medium"}`);
+  if ((before.dueDate || "") !== (after.dueDate || "")) lines.push(`Deadline: ${before.dueDate ? deadlineLabel(before.dueDate) : "none"} → ${after.dueDate ? deadlineLabel(after.dueDate) : "none"}`);
+  if ((before.description || "") !== (after.description || "")) lines.push("Description updated");
+  return lines;
+};
+// Project Admins and Collaborators (who are told when a team member updates a task), minus `exceptId`.
+const projectManagers = (d, project, exceptId) => project.members
+  .filter((entry) => ["Admin", "Collaborator"].includes(entry.role) && entry.status !== "disabled")
+  .map((entry) => d.members.find((member) => member.id === entry.memberId && member.status !== "disabled"))
+  .filter((member) => member && member.id !== exceptId);
 // Magic-byte check so a renamed file cannot pass as an allowed format. Text formats have no signature.
 const fileSignatureOk = (name, buf) => {
   const ext = String(name || "").toLowerCase().split(".").pop();
@@ -385,9 +405,12 @@ async function emailAssignedTasks(d, { tasks, previousTasks = [], title, project
   return Promise.all([...assignedByMember.entries()].map(async ([memberId, assignedTasks]) => {
     const member = d.members.find((item) => item.id === memberId && item.status !== "disabled");
     if (!member) return { sent: false, skipped: true };
-    const taskLink = (task) => site && note?.id
-      ? `${site}/?meeting-task=${encodeURIComponent(task.id)}&note=${encodeURIComponent(note.id)}&month=${encodeURIComponent(String(note.date || "").slice(0, 7))}&project=${encodeURIComponent(projectId || "")}`
-      : "";
+    const taskLink = (task) => site && note?.id ? meetingTaskLink(site, note, task, projectId) : "";
+    if (note?.id) await pushToMembers([memberId], {
+      title: assignedTasks.length === 1 ? "New task assigned to you" : `${assignedTasks.length} new tasks assigned to you`,
+      body: `${assignedTasks.map((task) => task.title).join(", ")} · ${title}`,
+      url: meetingTaskLink("", note, assignedTasks[0], projectId), tag: "task-" + assignedTasks[0].id,
+    });
     const rows = assignedTasks.map((task) => {
       const link = taskLink(task);
       return `<tr><td style="padding:12px 14px;border:1px solid #e5e8f0;border-radius:10px;background:#f8f9fd">
@@ -402,6 +425,30 @@ ${link ? `<a href="${link}" style="display:inline-block;padding:9px 16px;backgro
 <table role="presentation" style="border-collapse:separate;width:100%;margin:0 0 6px">${rows}</table>`);
     return { sent: result.sent, error: result.error, skipped: false };
   }));
+}
+// Tells people about one meeting task (a team member's update, or being tagged on it): an email and a
+// laptop / phone notification each. Never throws, so the change itself is always saved and answered.
+async function notifyTask({ to, subject, intro, lines = [], note, task, projectId, projectName, site, push }) {
+  const people = (to || []).filter(Boolean);
+  if (!people.length) return { sent: 0, failed: 0 };
+  const link = site ? meetingTaskLink(site, note, task, projectId) : "";
+  const card = `<table role="presentation" style="border-collapse:separate;width:100%;margin:0 0 6px"><tr><td style="padding:12px 14px;border:1px solid #e5e8f0;border-radius:10px;background:#f8f9fd">
+<div style="font-size:15px;font-weight:700;color:#0f172a;margin:0 0 4px">${emailHtml(task.title)}</div>
+<div style="font-size:12.5px;color:#64748b;margin:0 0 ${lines.length || link ? "10px" : "0"}">${emailHtml(note.title)}${projectName ? ` · ${emailHtml(projectName)}` : ""} · ${emailHtml(task.status || "Open")}</div>
+${lines.length ? `<ul style="margin:0 0 ${link ? "12px" : "0"};padding-left:18px;font-size:13px;color:#334155">${lines.map((line) => `<li style="margin:0 0 3px">${emailHtml(line)}</li>`).join("")}</ul>` : ""}
+${link ? `<a href="${link}" style="display:inline-block;padding:9px 16px;background:#4f46e5;color:#ffffff;border-radius:8px;text-decoration:none;font-weight:700;font-size:13px">Open task</a>` : ""}
+</td></tr></table>`;
+  try {
+    const [mails] = await Promise.all([
+      Promise.all(people.filter((person) => person.email).map((person) => send(person.email, subject, `<p style="margin:0 0 6px">Hello ${emailHtml(person.name)},</p>
+<p style="margin:0 0 14px">${intro}</p>${card}`))),
+      pushToMembers(people.map((person) => person.id), { ...push, url: meetingTaskLink("", note, task, projectId), tag: "task-" + task.id }),
+    ]);
+    return { sent: mails.filter((item) => item.sent).length, failed: mails.filter((item) => !item.sent).length };
+  } catch (error) {
+    console.warn("Task notification failed:", error?.message || error);
+    return { sent: 0, failed: people.length };
+  }
 }
 // Invitation email: says clearly which company (and department / sub-company) is inviting, to which
 // project, in which role, and who sent it.
@@ -522,7 +569,7 @@ async function h(req, p, m) {
   const collectionLimit = Math.min(200, Math.max(1, Number.parseInt(u.searchParams.get("limit") || "100", 10) || 100));
   const collectionOffset = boundedOffset(u.searchParams.get("offset"));
   let scopedBody = publicBody;
-  if (remote && key && m === "POST" && !["upload", "meeting-recording"].includes(r)) {
+  if (remote && key && m === "POST" && !["upload", "meeting-recording", "meeting-task-file"].includes(r)) {
     scopedBody = await req.clone().json();
   }
   let collection = "";
@@ -573,6 +620,11 @@ async function h(req, p, m) {
       const formData = await req.clone().formData();
       recordId = String(formData.get("noteId") || "");
     }
+  }
+  if (r === "meeting-task-file") {
+    collection = "meeting-notes";
+    if (m === "GET") recordId = u.searchParams.get("note") || "";
+    else if (m === "POST") recordId = String((await req.clone().formData()).get("noteId") || "");
   }
   if (r === "file" && m === "GET") {
     collection = "files";
@@ -840,7 +892,7 @@ async function h(req, p, m) {
       const googleCalendar = googleCalendarForOrganization(d, project.organizationId);
       const myTickets = visibleTickets(d.tickets, me);
       const ticketTotal = limitedToOwnTickets(me) && !remote ? myTickets.length : d._scope?.ticket_total ?? myTickets.length;
-      return J({ me: pub(me), projects: projects.map((item) => { const projectItem = d.projects.find((entry) => entry.id === item.id); return { ...item, organizationId: projectItem?.organizationId || defaultOrganization.id }; }), organizations, projectId: project.id, canUseMeetings, canManageMeetings, meetingEditAccess, meetingEditAccessExpiresAt, meetingEditRequests, isPlatformAdmin: isPlatformAdmin(account.email), googleCalendarConfigured: googleOAuthConfigured(), googleCalendarConnected: !!googleCalendar?.refreshToken, googleCalendarEmail: me.role === "Admin" ? googleCalendar?.email || "" : "", nameAliases: project.nameAliases || {}, tickets: myTickets, ticketPagination: { offset: d._scope?.ticket_offset || 0, limit: d._scope?.ticket_limit || myTickets.length, total: ticketTotal, hasMore: (d._scope?.ticket_offset || 0) + myTickets.length < ticketTotal }, members, invites: me.role === "Admin" ? d.invites.filter((x) => x.projectId === project.id) : [], audit: me.role === "Admin" ? d.audit.slice(0, 300) : [], files: visibleFiles(d.files, d.tickets, me) });
+      return J({ me: pub(me), projects: projects.map((item) => { const projectItem = d.projects.find((entry) => entry.id === item.id); return { ...item, organizationId: projectItem?.organizationId || defaultOrganization.id }; }), organizations, projectId: project.id, canUseMeetings, canManageMeetings, meetingEditAccess, meetingEditAccessExpiresAt, meetingEditRequests, isPlatformAdmin: isPlatformAdmin(account.email), googleCalendarConfigured: googleOAuthConfigured(), pushPublicKey: pushPublicKey(), googleCalendarConnected: !!googleCalendar?.refreshToken, googleCalendarEmail: me.role === "Admin" ? googleCalendar?.email || "" : "", nameAliases: project.nameAliases || {}, tickets: myTickets, ticketPagination: { offset: d._scope?.ticket_offset || 0, limit: d._scope?.ticket_limit || myTickets.length, total: ticketTotal, hasMore: (d._scope?.ticket_offset || 0) + myTickets.length < ticketTotal }, members, invites: me.role === "Admin" ? d.invites.filter((x) => x.projectId === project.id) : [], audit: me.role === "Admin" ? d.audit.slice(0, 300) : [], files: visibleFiles(d.files, d.tickets, me) });
     }
     if (m === "GET" && r === "invite") {
       const i = d.invites.find((x) => x.token === u.searchParams.get("t"));
@@ -910,6 +962,17 @@ async function h(req, p, m) {
         requests: d.meetingEditRequests.filter((item) => item.projectId === project.id && (me.role === "Admin" || item.memberId === account.id)),
       };
       const carriedFor = u.searchParams.get("carried") || "", reportMonth = u.searchParams.get("report") || "";
+      // Tasks from meetings before a period (week or month) still open when it began: the period's
+      // work includes them, like the monthly report does.
+      const carriedFrom = u.searchParams.get("carriedFrom") || "";
+      if (carriedFrom) {
+        const realDate = /^\d{4}-\d{2}-\d{2}$/.test(carriedFrom) && Number.isFinite(new Date(`${carriedFrom}T00:00:00Z`).getTime()) && new Date(`${carriedFrom}T00:00:00Z`).toISOString().slice(0, 10) === carriedFrom;
+        if (!realDate) return J({ error: "Choose a week or month" }, 400);
+        const rows = (await loadMeetingTaskRows(project.id, carriedFrom)) ||
+          rowsOfNotes(d.meetingNotes.filter((note) => note.projectId === project.id && note.date <= carriedFrom));
+        const visibleRows = limitedToOwnTickets(me) ? rows.filter((row) => taskVisibleTo(row.task, me)) : rows;
+        return J({ ...access, tasks: carriedOverTasks(visibleRows, { id: "", date: carriedFrom, createdAt: `${carriedFrom}T00:00:00.000Z` }) });
+      }
       if (carriedFor || reportMonth) {
         const validDay = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value);
         if (carriedFor && !validDay(u.searchParams.get("date") || "")) return J({ error: "Choose a meeting note" }, 400);
@@ -926,33 +989,24 @@ async function h(req, p, m) {
         const team = project.members.map((entry) => d.members.find((member) => member.id === entry.memberId)).filter(Boolean);
         return J({ ...access, report: monthlyReport(visibleRows, reportMonth, team) });
       }
+      // The database returns one page of the period with its total; local storage returns the whole period.
+      const notesPage = (list) => d._scope ? {
+        offset: d._scope.collection_offset || 0,
+        limit: d._scope.collection_limit || list.length,
+        total: d._scope.collection_total ?? list.length,
+        hasMore: (d._scope.collection_offset || 0) + d.meetingNotes.length < (d._scope.collection_total ?? d.meetingNotes.length),
+      } : { offset: 0, limit: list.length, total: list.length, hasMore: false };
       const month = u.searchParams.get("month") || "";
       const from = u.searchParams.get("from") || "", to = u.searchParams.get("to") || "";
       if (from || to) {
         const validDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(new Date(`${value}T00:00:00Z`).getTime()) && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
         if (!validDate(from) || !validDate(to) || from > to || (new Date(`${to}T00:00:00Z`) - new Date(`${from}T00:00:00Z`)) / 864e5 > 366) return J({ error: "Enter a valid report range of no more than one year" }, 400);
-        return J({
-          ...access,
-          notes: d.meetingNotes.filter((note) => note.projectId === project.id && note.date >= from && note.date <= to).sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)).map((note) => visibleNote(note, me)),
-          pagination: {
-            offset: d._scope?.collection_offset || 0,
-            limit: d._scope?.collection_limit || d.meetingNotes.length,
-            total: d._scope?.collection_total ?? d.meetingNotes.length,
-            hasMore: (d._scope?.collection_offset || 0) + d.meetingNotes.length < (d._scope?.collection_total ?? d.meetingNotes.length),
-          },
-        });
+        const list = d.meetingNotes.filter((note) => note.projectId === project.id && note.date >= from && note.date <= to).sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
+        return J({ ...access, notes: list.map((note) => visibleNote(note, me)), pagination: notesPage(list) });
       }
       if (!/^\d{4}-\d{2}$/.test(month) || Number(month.slice(5)) < 1 || Number(month.slice(5)) > 12) return J({ error: "Invalid notes month" }, 400);
-      return J({
-        ...access,
-        notes: d.meetingNotes.filter((note) => note.projectId === project.id && note.date.startsWith(month)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((note) => visibleNote(note, me)),
-        pagination: {
-          offset: d._scope?.collection_offset || 0,
-          limit: d._scope?.collection_limit || d.meetingNotes.length,
-          total: d._scope?.collection_total ?? d.meetingNotes.length,
-          hasMore: (d._scope?.collection_offset || 0) + d.meetingNotes.length < (d._scope?.collection_total ?? d.meetingNotes.length),
-        },
-      });
+      const list = d.meetingNotes.filter((note) => note.projectId === project.id && note.date.startsWith(month)).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      return J({ ...access, notes: list.map((note) => visibleNote(note, me)), pagination: notesPage(list) });
     }
     if (r === "files" && m === "GET") {
       return J({
@@ -987,6 +1041,17 @@ async function h(req, p, m) {
       const audio = await getFile(clip.id);
       if (!audio) return J({ error: "Recording file is missing" }, 404);
       return new Response(audio, { headers: { "Content-Type": clip.type || "audio/webm", "Content-Disposition": `inline; filename="${clip.name}"`, "Cache-Control": "private, no-store" } });
+    }
+    if (r === "meeting-task-file" && m === "GET") {
+      // A file attached to a meeting task: for whoever may see that task.
+      if (!canUseMeetings || me.role === "Client") return J({ error: "Team access required" }, 403);
+      const note = d.meetingNotes.find((item) => item.id === u.searchParams.get("note") && item.projectId === project.id);
+      const task = note && (note.tasks || []).find((item) => item.id === u.searchParams.get("task"));
+      const file = task && taskVisibleTo(task, me) && (task.attachments || []).find((item) => item.id === u.searchParams.get("f"));
+      if (!file) return J({ error: "Attachment not found" }, 404);
+      const buf = await getFile(path.basename(file.id));
+      if (!buf) return J({ error: "The file is missing" }, 404);
+      return new Response(buf, { headers: { "Content-Type": file.type || "application/octet-stream", "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`, "Cache-Control": "private, no-store" } });
     }
     if (r === "analytics" && m === "GET") {
       // Dashboard analytics cover every ticket in the project, not just the page the table loaded.
@@ -1395,6 +1460,37 @@ async function h(req, p, m) {
       }
       return J({ error: "Invalid meeting action" }, 400);
     }
+    if (r === "meeting-task-file") {
+      // Attach a file (a design, screenshot, document…) to a meeting task: the assignee, an Admin or a
+      // Collaborator, without approval. Admins and Collaborators are told when a team member attaches one.
+      if (!canUseMeetings || me.role === "Client") return J({ error: "Team access required" }, 403);
+      const formData = await req.formData();
+      const note = d.meetingNotes.find((item) => item.id === String(formData.get("noteId") || "") && item.projectId === project.id);
+      const task = note && (note.tasks || []).find((item) => item.id === String(formData.get("taskId") || ""));
+      if (!task) return J({ error: "Task not found" }, 404);
+      const manager = ["Admin", "Collaborator"].includes(me.role);
+      if (!manager && task.assigneeId !== account.id) return J({ error: "You can attach files only to tasks assigned to you" }, 403);
+      if ((task.attachments || []).length >= 20) return J({ error: "A task can have up to 20 attachments" }, 400);
+      const f = formData.get("file");
+      if (!f || typeof f.arrayBuffer !== "function") return J({ error: "File is missing" }, 400);
+      const fileProblem = attachmentError(f);
+      if (fileProblem) return J({ error: fileProblem }, f.size > 0 && attachmentKind(f.name) ? 413 : 400);
+      const buffer = Buffer.from(await f.arrayBuffer());
+      if (!fileSignatureOk(f.name, buffer)) return J({ error: `"${f.name}" content does not match its file type. Upload a genuine image or document.` }, 400);
+      const id = "task-" + uid() + path.extname(f.name || "").toLowerCase().slice(0, 10);
+      await putFile(id, buffer, f.type);
+      const attachment = { id, name: String(f.name || "file").slice(0, 200), size: f.size, type: f.type || "", by: me.name, byId: account.id, at: new Date().toISOString() };
+      task.attachments = [...(task.attachments || []), attachment];
+      note.updatedAt = new Date().toISOString();
+      try { await save(d); } catch (error) { await delFile(id).catch(() => {}); throw error; }
+      if (!manager) await notifyTask({
+        to: projectManagers(d, project, account.id), subject: `${me.name} attached a file: ${task.title}`,
+        intro: `<b>${emailHtml(me.name)}</b> attached <b>${emailHtml(attachment.name)}</b> to a task in the meeting <b>${emailHtml(note.title)}</b>.`,
+        note, task, projectId: project.id, projectName: project.name, site: browserSiteUrl(u.origin),
+        push: { title: `${me.name} attached a file`, body: `${task.title} · ${attachment.name}` },
+      });
+      return J({ ok: true, note: visibleNote(note, me), attachment });
+    }
     if (r === "meeting-recording") {
       if (!canUseMeetings || me.role === "Client") return J({ error: "Team access required" }, 403);
       const activeMeetingGrant = d.meetingEditRequests.some((item) => item.projectId === project.id && item.memberId === account.id && item.status === "approved" && item.expiresAt > Date.now());
@@ -1518,9 +1614,26 @@ async function h(req, p, m) {
             createdBy: previous ? previous.createdBy || "" : account.id,
             createdByName: previous ? previous.createdByName || "" : me.name,
             createdAt: previous ? previous.createdAt || "" : new Date().toISOString(),
+            // Tags and attachments change only through their own actions, never through a note save.
+            mentions: previous?.mentions || [],
+            attachments: previous?.attachments || [],
           };
         });
         return tasks.some((task) => !task) ? null : tasks;
+      };
+      const isManager = canManageAllMeetingContent;
+      const site = browserSiteUrl(u.origin);
+      // A team member (not an Admin or Collaborator) changed a task: tell the project's Admins and Collaborators.
+      const tellManagers = (note, task, what, lines = []) => isManager ? null : notifyTask({
+        to: projectManagers(d, project, account.id),
+        subject: `${me.name} ${what}: ${task.title}`,
+        intro: `<b>${emailHtml(me.name)}</b> ${emailHtml(what)} in the meeting <b>${emailHtml(note.title)}</b>.`,
+        lines, note, task, projectId: project.id, projectName: project.name, site,
+        push: { title: `${me.name} ${what}`, body: `${task.title}${lines.length ? " · " + lines.join(" · ") : ""}` },
+      });
+      // Files attached to tasks that are gone from a note are removed from storage too.
+      const removeTaskFiles = async (tasks) => {
+        for (const file of (tasks || []).flatMap((task) => task.attachments || [])) await delFile(path.basename(file.id)).catch(() => {});
       };
       if (b.action === "create") {
         const title = String(b.title || "").trim().slice(0, 160), date = String(b.date || ""), summary = String(b.summary || ""), transcript = String(b.transcript || "");
@@ -1567,15 +1680,20 @@ async function h(req, p, m) {
         const task = (note.tasks || []).find((item) => item.id === String(b.taskId || ""));
         if (!task) return J({ error: "Task not found" }, 404);
         if (task.assigneeId !== account.id) return J({ error: "You can only update the status of tasks assigned to you" }, 403);
+        const previousStatus = task.status || "Open";
+        if (previousStatus === b.status) return J({ ok: true, note: visibleNote(note, me) });
         if (b.status === "Completed" && task.status !== "Completed") task.completedAt = new Date().toISOString();
         if (b.status !== "Completed") task.completedAt = "";
         task.status = b.status;
         note.updatedAt = new Date().toISOString();
         await save(d);
+        await tellManagers(note, task, b.status === "Completed" ? "completed a task" : "updated a task", [`Status: ${previousStatus} → ${b.status}`]);
         return J({ ok: true, note: visibleNote(note, me) });
       }
       if (b.action === "own-task-add" || b.action === "own-task-edit") {
-        // Any team member: add a task for themselves, or change one they added in the last 24 hours.
+        // Any team member, without approval: add a task for themselves, or change a task assigned to
+        // them (title, description, priority, deadline, status). Reassigning stays with Admins and
+        // Collaborators. Every change is emailed and pushed to the project's Admins and Collaborators.
         const title = String(b.title || "").trim().slice(0, 300);
         const description = String(b.description || "").trim().slice(0, 2000);
         const priority = ["High", "Medium", "Low"].includes(b.priority) ? b.priority : "Medium";
@@ -1583,45 +1701,117 @@ async function h(req, p, m) {
         const dueDate = String(b.dueDate || "");
         if (!title) return J({ error: "Enter what needs to be done" }, 400);
         if (dueDate && (!/^\d{4}-\d{2}-\d{2}T/.test(dueDate) || !Number.isFinite(new Date(dueDate).getTime()))) return J({ error: "Enter a valid deadline" }, 400);
+        let task, lines = [];
         if (b.action === "own-task-add") {
           if ((note.tasks || []).length >= 200) return J({ error: "This meeting note already has the maximum number of tasks" }, 400);
-          note.tasks = [...(note.tasks || []), {
+          task = {
             id: uid().slice(0, 12), title, description, assigneeId: account.id, dueDate, status, comments: [], priority,
             remindersSent: [], createdBy: account.id, createdByName: me.name, createdAt: new Date().toISOString(),
-          }];
+            completedAt: status === "Completed" ? new Date().toISOString() : "", mentions: [], attachments: [],
+          };
+          note.tasks = [...(note.tasks || []), task];
+          lines = [`Priority: ${priority}`, ...(dueDate ? [`Deadline: ${deadlineLabel(dueDate)}`] : []), ...(description ? [description.slice(0, 300)] : [])];
         } else {
-          const task = (note.tasks || []).find((item) => item.id === String(b.taskId || ""));
+          task = (note.tasks || []).find((item) => item.id === String(b.taskId || ""));
           if (!task) return J({ error: "Task not found" }, 404);
-          if (!ownTaskEditable(task, account.id)) return J({ error: "You can edit a task you added only within 24 hours of adding it; after that you can update its status" }, 403);
+          if (task.assigneeId !== account.id) return J({ error: "You can edit only tasks assigned to you" }, 403);
+          const before = { ...task };
           if (task.dueDate !== dueDate) task.remindersSent = [];
           const completedAt = status === "Completed" ? (task.status === "Completed" && task.completedAt) || new Date().toISOString() : "";
           Object.assign(task, { title, description, priority, status, dueDate, completedAt });
+          lines = taskChangeLines(before, task);
+          if (!lines.length) return J({ ok: true, note: visibleNote(note, me) });
         }
         note.updatedAt = new Date().toISOString();
         await save(d);
+        await tellManagers(note, task, b.action === "own-task-add" ? "added a task" : "updated a task", lines);
         return J({ ok: true, note: visibleNote(note, me) });
       }
       if (b.action === "own-task-remove") {
+        // A team member can remove a task they added for themselves.
         const task = (note.tasks || []).find((item) => item.id === String(b.taskId || ""));
         if (!task) return J({ error: "Task not found" }, 404);
-        if (!ownTaskEditable(task, account.id)) return J({ error: "You can remove a task you added only within 24 hours of adding it" }, 403);
+        if (!(task.createdBy === account.id && task.assigneeId === account.id)) return J({ error: "You can remove only tasks you added for yourself" }, 403);
         note.tasks = note.tasks.filter((item) => item !== task);
         note.updatedAt = new Date().toISOString();
         await save(d);
+        await removeTaskFiles([task]);
+        await tellManagers(note, task, "removed a task");
+        return J({ ok: true, note: visibleNote(note, me) });
+      }
+      if (b.action === "task-mention") {
+        // Tag teammates on a task ("have a look, I did this"): they can then see it and comment, and
+        // get an email and a notification. The assignee, an Admin or a Collaborator can tag.
+        const task = (note.tasks || []).find((item) => item.id === String(b.taskId || ""));
+        if (!task) return J({ error: "Task not found" }, 404);
+        if (!isManager && task.assigneeId !== account.id) return J({ error: "You can tag teammates only on tasks assigned to you" }, 403);
+        const ids = [...new Set((Array.isArray(b.memberIds) ? b.memberIds : []).map(String))].slice(0, 20);
+        const tagged = ids.map((id) => activeMembers.find((member) => member.id === id && member.id !== account.id && project.members.some((entry) => entry.memberId === id && entry.role !== "Client")));
+        if (!ids.length || tagged.some((member) => !member)) return J({ error: "Choose teammates from this project to tag" }, 400);
+        const message = String(b.message || "").trim().slice(0, 1000);
+        const newlyTagged = tagged.filter((member) => !(task.mentions || []).includes(member.id));
+        task.mentions = [...new Set([...(task.mentions || []), ...tagged.map((member) => member.id)])];
+        task.comments = [...(task.comments || []), {
+          id: uid().slice(0, 12), by: me.name, byId: account.id, mentions: tagged.map((member) => member.id),
+          text: `${tagged.map((member) => "@" + member.name).join(" ")}${message ? " " + message : ""}`, createdAt: new Date().toISOString(),
+        }].slice(-100);
+        note.updatedAt = new Date().toISOString();
+        await save(d);
+        const result = await notifyTask({
+          to: tagged, subject: `${me.name} tagged you on a task: ${task.title}`,
+          intro: `<b>${emailHtml(me.name)}</b> tagged you on a task in the meeting <b>${emailHtml(note.title)}</b>${message ? `:</p><p style="margin:0 0 14px;padding:10px 12px;border-left:3px solid #4f46e5;background:#f8f9fd">${emailHtml(message)}` : "."}`,
+          note, task, projectId: project.id, projectName: project.name, site,
+          push: { title: `${me.name} tagged you`, body: `${task.title}${message ? " · " + message : ""}` },
+        });
+        return J({ ok: true, note: visibleNote(note, me), notified: result.sent, newlyTagged: newlyTagged.length });
+      }
+      if (b.action === "comment") {
+        // The assignee, anyone tagged on the task, an Admin or a Collaborator can comment, without approval.
+        const task = (note.tasks || []).find((item) => item.id === String(b.taskId || ""));
+        const text = String(b.text || "").trim().slice(0, 2000);
+        if (!task || !text) return J({ error: "Task or comment is missing" }, 400);
+        if (!isManager && task.assigneeId !== account.id && !(task.mentions || []).includes(account.id)) return J({ error: "You can comment only on tasks assigned to you or that you were tagged on" }, 403);
+        task.comments = [...(task.comments || []), { id: uid().slice(0, 12), by: me.name, byId: account.id, text, createdAt: new Date().toISOString() }].slice(-100);
+        note.updatedAt = new Date().toISOString();
+        await save(d);
+        // The Admins and Collaborators hear about a team member's comment, and the assignee about anyone else's.
+        const assignee = task.assigneeId && task.assigneeId !== account.id ? d.members.find((member) => member.id === task.assigneeId && member.status !== "disabled") : null;
+        const to = [...(isManager ? [] : projectManagers(d, project, account.id)), ...(assignee ? [assignee] : [])].filter((person, index, list) => list.findIndex((item) => item.id === person.id) === index);
+        await notifyTask({
+          to, subject: `${me.name} commented on a task: ${task.title}`,
+          intro: `<b>${emailHtml(me.name)}</b> commented on a task in the meeting <b>${emailHtml(note.title)}</b>:</p><p style="margin:0 0 14px;padding:10px 12px;border-left:3px solid #4f46e5;background:#f8f9fd">${emailHtml(text)}`,
+          note, task, projectId: project.id, projectName: project.name, site,
+          push: { title: `${me.name} commented`, body: `${task.title} · ${text}` },
+        });
+        return J({ ok: true, note: visibleNote(note, me) });
+      }
+      if (b.action === "task-file-remove") {
+        const task = (note.tasks || []).find((item) => item.id === String(b.taskId || ""));
+        const file = task && (task.attachments || []).find((item) => item.id === String(b.fileId || ""));
+        if (!file) return J({ error: "Attachment not found" }, 404);
+        if (!isManager && file.byId !== account.id) return J({ error: "You can remove only files you attached" }, 403);
+        task.attachments = task.attachments.filter((item) => item !== file);
+        note.updatedAt = new Date().toISOString();
+        await save(d);
+        await delFile(path.basename(file.id)).catch(() => {});
         return J({ ok: true, note: visibleNote(note, me) });
       }
       if (!canEditMeetingContent) return J({ error: "Admin or Collaborator access, or a current one-hour admin approval, is required to edit meeting notes and tasks" }, 403);
       if (b.action === "update") {
         const title = String(b.title || "").trim().slice(0, 160), summary = String(b.summary || ""), transcript = String(b.transcript || "");
-        const participantSummaries = cleanCards(b.participantSummaries || []);
+        let participantSummaries = cleanCards(b.participantSummaries || []);
         let tasks = cleanTasks(b.tasks || [], note.tasks || []);
         if (!title || summary.length > 20000 || transcript.length > 50000 || !participantSummaries || !tasks) return J({ error: "Invalid note or action item data" }, 400);
         const previousTasks = note.tasks || [];
         if (limitedToOwnTickets(me)) {
-          // A Developer only received their own action items; keep everyone else's exactly as stored.
-          const hiddenTasks = previousTasks.filter((task) => task.assigneeId !== account.id);
+          // A Developer only received their own action items (and ones they were tagged on) and their own
+          // member card; keep everyone else's exactly as stored.
+          const hiddenTasks = previousTasks.filter((task) => !taskVisibleTo(task, me));
           if (tasks.some((task) => hiddenTasks.some((hidden) => hidden.id === task.id))) return J({ error: "You can only change tasks assigned to you" }, 403);
           tasks = [...hiddenTasks, ...tasks];
+          if (participantSummaries.some((card) => card.memberId !== account.id)) return J({ error: "You can only change your own member card" }, 403);
+          const ownCard = participantSummaries.find((card) => card.memberId === account.id);
+          participantSummaries = (note.participantSummaries || []).map((card) => card.memberId === account.id && ownCard ? ownCard : card);
         }
         if (!canManageAllMeetingContent) {
           if (title !== note.title || summary !== note.summary || transcript !== note.transcript) return J({ error: "Temporary edit access only allows changes to your member card and your assigned tasks" }, 403);
@@ -1637,15 +1827,21 @@ async function h(req, p, m) {
           });
           if (tasks.length !== previousTasks.length || previousTasks.some((previous) => {
             const submitted = tasks.find((task) => task.id === previous.id);
-            const lockedOwnTask = previous.createdBy === account.id && !ownTaskEditable(previous, account.id);
-            return !submitted || (previous.assigneeId === account.id && !lockedOwnTask
-              ? submitted.assigneeId !== account.id || JSON.stringify(submitted.comments || []) !== JSON.stringify(previous.comments || [])
-              : taskSignature({ ...submitted, status: lockedOwnTask ? previous.status : submitted.status }) !== taskSignature(previous));
+            return !submitted || (previous.assigneeId === account.id
+              ? submitted.assigneeId !== account.id
+              : taskSignature(submitted) !== taskSignature(previous));
           })) return J({ error: "Temporary edit access only allows changes to tasks assigned to you; you cannot add, remove, reassign, or edit another member's tasks" }, 403);
         }
         note.title = title; note.summary = summary; note.transcript = transcript;
         note.participantSummaries = participantSummaries; note.tasks = tasks; note.updatedAt = new Date().toISOString();
         await save(d);
+        await removeTaskFiles(previousTasks.filter((previous) => !tasks.some((task) => task.id === previous.id)));
+        if (!isManager) {
+          for (const task of tasks) {
+            const lines = taskChangeLines(previousTasks.find((previous) => previous.id === task.id), task);
+            if (lines.length) await tellManagers(note, task, "updated a task", lines);
+          }
+        }
         const taskEmailResults = await emailAssignedTasks(d, { tasks, previousTasks, title, projectName: project.name, note, projectId: project.id, site: browserSiteUrl(u.origin) });
         return J({
           ok: true, note: visibleNote(note, me),
@@ -1654,22 +1850,12 @@ async function h(req, p, m) {
           emailErrors: [...new Set(taskEmailResults.filter((result) => result.error).map((result) => result.error))],
         });
       }
-      if (b.action === "comment") {
-        const task = note.tasks.find((item) => item.id === String(b.taskId || ""));
-        const text = String(b.text || "").trim().slice(0, 2000);
-        if (!task || !text) return J({ error: "Task or comment is missing" }, 400);
-        if (!canManageAllMeetingContent && (!activeMeetingGrant || task.assigneeId !== account.id)) return J({ error: "Temporary edit access only allows comments on your own assigned tasks" }, 403);
-        task.comments.push({ id: uid().slice(0, 12), by: me.name, text, createdAt: new Date().toISOString() });
-        task.comments = task.comments.slice(-100);
-        note.updatedAt = new Date().toISOString();
-        await save(d);
-        return J({ ok: true, note: visibleNote(note, me) });
-      }
       if (b.action === "delete") {
         if (me.role !== "Admin") return J({ error: "Only an admin can delete meeting notes" }, 403);
         const audioIds = new Set([...(note.audioFiles || []), note.audioFile].filter(Boolean).map((clip) => clip.id));
         for (const audioId of audioIds) await delFile(audioId);
         d.meetingNotes = d.meetingNotes.filter((item) => item.id !== note.id); await save(d);
+        await removeTaskFiles(note.tasks);
         return J({ ok: true });
       }
       return J({ error: "Invalid meeting note action" }, 400);
@@ -1736,6 +1922,22 @@ async function h(req, p, m) {
         throw error;
       }
       return J({ ok: true, organization: { id: organization.id, name, parentId, kind, parentName: parent.name, status: "active", canCreateProject: true, canAddChild: false } });
+    }
+    if (r === "push-subscribe" || r === "push-unsubscribe") {
+      // This browser's laptop / phone notifications for the signed-in member. A browser belongs to one
+      // member at a time, so subscribing removes it from whoever used it before.
+      const body = await req.json();
+      if (r === "push-unsubscribe") {
+        await removePushSubscriptions([account.id], [String(body.endpoint || "")]);
+        return J({ ok: true });
+      }
+      if (!pushPublicKey()) return J({ error: "Notifications are not set up on the server yet" }, 400);
+      const subscription = cleanSubscription(body.subscription);
+      if (!subscription) return J({ error: "This browser did not give a valid notification subscription" }, 400);
+      const others = project.members.map((entry) => entry.memberId).filter((id) => id !== account.id);
+      await removePushSubscriptions(others, [subscription.endpoint]).catch(() => {});
+      await savePushSubscription(account.id, subscription);
+      return J({ ok: true });
     }
     if (r === "project-move") {
       // Moves the open project to the main company or to another of its departments / sub-companies.
