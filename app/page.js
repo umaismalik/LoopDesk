@@ -347,6 +347,9 @@ export default function Page() {
   const [organizationKind, setOrganizationKind] = useState("department");
   // Moving the open project to the main company or another of its departments / sub-companies.
   const [moveTarget, setMoveTarget] = useState(null);
+  // Deleting a project, a department / sub-company or a company from the sidebar:
+  // { kind, id, name, summary, lastOne, typed, busy, error }.
+  const [removal, setRemoval] = useState(null);
   // Self sign-up: a new company creates its own workspace (confirmed by email).
   const [signup, setSignup] = useState({ companyName: "", name: "", email: "", password: "", projectName: "", accept: false });
   const [signupBusy, setSignupBusy] = useState(false);
@@ -1451,6 +1454,23 @@ export default function Page() {
     }
     load(key, projectId);
   };
+  const startRemoval = async (kind, id, name) => {
+    setRemoval({ kind, id, name, summary: null, lastOne: false, typed: "", busy: true, error: "" });
+    const result = await api("workspace-delete", { kind, id, preview: true }, key, projectId);
+    setRemoval((current) => current && current.id === id ? { ...current, busy: false, summary: result.ok ? result.summary : null, lastOne: !!result.lastOne, error: result.ok ? "" : result.error || "Could not check what would be deleted" } : current);
+  };
+  const confirmRemoval = async (e) => {
+    e.preventDefault();
+    if (!removal?.summary || removal.lastOne || removal.typed.trim() !== removal.name) return;
+    setRemoval((current) => ({ ...current, busy: true, error: "" }));
+    const result = await api("workspace-delete", { kind: removal.kind, id: removal.id, confirmName: removal.typed.trim() }, key, projectId);
+    if (!result.ok) { setRemoval((current) => ({ ...current, busy: false, error: result.error || "Could not delete it" })); return; }
+    setRemoval(null);
+    // If the open project was part of it, open another one.
+    const next = result.openProjectDeleted ? result.nextProjectId : projectId;
+    if (next) { setProjectId(next); setView(client ? "portal" : "all"); }
+    load(key, next || undefined);
+  };
   const requestMeetingEditAccess = async () => {
     setMeetingError(""); setMeetingNotice("");
     const result = await api("meeting-notes", { action: "request-edit-access" }, key, projectId);
@@ -1676,6 +1696,8 @@ export default function Page() {
           <select id="organization-select" value={activeOrganization?.id || ""} onChange={(event) => {
             const value = event.target.value;
             if (value === "__add_child__") { setOrganizationName(""); setOrganizationKind("department"); setOrganizationModal(true); return; }
+            if (value === "__delete_unit__") { startRemoval("unit", activeOrganization.id, activeOrganization.name); return; }
+            if (value === "__delete_company__") { startRemoval("company", activeTenant.id, activeTenant.name); return; }
             const nextProject = projects.find((item) => item.organizationId === value);
             if (nextProject) { setProjectId(nextProject.id); setMeetingSelected(null); setMeetingDraft(""); setParticipantSummaries([]); setView(client ? "portal" : "all"); setModal(null); setDetail(null); load(key, nextProject.id); return; }
             // A department or sub-company without projects yet: offer to create its first project.
@@ -1683,11 +1705,14 @@ export default function Page() {
           }}>
             {orderedOrganizations.map((organization) => <option key={organization.id} value={organization.id}>{organization.parentId ? `\u00a0\u00a0↳ ${organization.name} · ${KIND_LABEL[organization.kind] || "Unit"}` : organization.name}</option>)}
             {activeTenant?.canAddChild && <option value="__add_child__">＋ Add department or sub-company…</option>}
+            {!!activeOrganization?.parentId && (activeTenant?.canAddChild || isPlatformAdmin) && <option value="__delete_unit__">Delete {activeOrganization.name} ({(KIND_LABEL[activeOrganization.kind] || "unit").toLowerCase()})…</option>}
+            {!activeOrganization?.parentId && isPlatformAdmin && activeTenant && <option value="__delete_company__">Delete company {activeTenant.name}…</option>}
           </select>
           {activeOrganization?.parentId && <small className="org-trail">{activeOrganization.parentName || activeTenant?.name} › {activeOrganization.name}</small>}
           <label htmlFor="project-select">PROJECT</label>
           <select id="project-select" value={projectId} onChange={(e) => {
             if (e.target.value === "__add_project__") { setProjectName(""); setProjectOrganizationId(activeOrganization?.id || organizations.find((item) => item.canCreateProject)?.id || ""); setProjectModal(true); return; }
+            if (e.target.value === "__delete_project__") { startRemoval("project", projectId, activeProject?.name || ""); return; }
             if (e.target.value === "__move_project__") { setMoveTarget(moveDestinations.find((item) => item.id !== activeOrganization?.id)?.id || ""); return; }
             const id = e.target.value;
             setProjectId(id); setMeetingSelected(null); setMeetingDraft(""); setParticipantSummaries([]); setView(client ? "portal" : "all"); setModal(null); setDetail(null); load(key, id);
@@ -1695,6 +1720,7 @@ export default function Page() {
             {projects.filter((item) => item.organizationId === activeOrganization?.id).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             {organizations.some((item) => item.id === activeOrganization?.id && item.canCreateProject) && <option value="__add_project__">＋ Add project…</option>}
             {canMoveProject && <option value="__move_project__">⇄ Move this project…</option>}
+            {(activeTenant?.canAddChild || isPlatformAdmin) && !!activeProject && <option value="__delete_project__">Delete project {activeProject.name}…</option>}
           </select>
         </div>
         {nav.map(([k, l]) => (<button key={k} className={"nav " + (view === k ? "on" : "")} onClick={() => {
@@ -2129,6 +2155,25 @@ export default function Page() {
         </div>
         <label>{organizationKind === "subsidiary" ? "Sub-company name" : "Department name"}<input autoFocus required maxLength={80} value={organizationName} onChange={(event) => setOrganizationName(event.target.value)} placeholder={organizationKind === "subsidiary" ? "e.g. Solexes Dubai" : "e.g. Mobile Development"} /></label>
         <div className="acts end"><button type="button" className="btn alt" onClick={() => setOrganizationModal(false)}>Cancel</button><button className="btn">Create {organizationKind === "subsidiary" ? "sub-company" : "department"}</button></div>
+      </form></div>)}
+      {removal && (<div className="ov" onClick={() => !removal.busy && setRemoval(null)}><form className="modal pc-remove" onClick={(e) => e.stopPropagation()} onSubmit={confirmRemoval} aria-label={`Delete ${removal.name}`}>
+        <h2>Delete {removal.kind === "project" ? "project" : removal.kind === "unit" ? "" : "company"} {removal.name}?</h2>
+        {!removal.summary && removal.busy && <p className="note">Checking what this holds…</p>}
+        {removal.summary && <>
+          <p className="pc-remove-warn">{removal.lastOne ? "This is the only project you can open, so it cannot be deleted. Create or join another project first." : "This permanently deletes it and everything in it. It cannot be undone."}</p>
+          <ul className="pc-remove-list">
+            {removal.kind !== "project" && <li>{removal.summary.projects.length === 1 ? "1 project" : `${removal.summary.projects.length} projects`}{removal.summary.projects.length ? `: ${removal.summary.projects.join(", ")}` : ""}</li>}
+            {!!removal.summary.units.length && <li>{removal.summary.units.length === 1 ? "1 department or sub-company" : `${removal.summary.units.length} departments or sub-companies`}: {removal.summary.units.join(", ")}</li>}
+            <li>{[["ticket", removal.summary.tickets], ["file", removal.summary.files], ["meeting", removal.summary.meetings], ["meeting note", removal.summary.notes]].map(([word, n]) => `${n} ${word}${n === 1 ? "" : "s"}`).join(", ")}, and all team chat</li>
+            <li>{removal.summary.peopleRemoved === 1 ? "1 account that belongs" : `${removal.summary.peopleRemoved} accounts that belong`} only here{removal.summary.peopleKept ? ` (${removal.summary.peopleKept} who also work elsewhere keep their account${removal.summary.peopleKept === 1 ? "" : "s"})` : ""}</li>
+          </ul>
+          {!removal.lastOne && <label><span>Type <b>{removal.name}</b> to confirm</span><input autoFocus value={removal.typed} onChange={(e) => setRemoval((current) => ({ ...current, typed: e.target.value }))} autoComplete="off" spellCheck={false} /></label>}
+        </>}
+        {removal.error && <div className="meeting-alert" role="alert">{removal.error}</div>}
+        <div className="acts end">
+          <button type="button" className="btn alt" disabled={removal.busy && !!removal.summary} onClick={() => setRemoval(null)}>Cancel</button>
+          {!removal.lastOne && <button className="btn pc-delete-confirm" disabled={!removal.summary || removal.busy || removal.typed.trim() !== removal.name}>{removal.busy && removal.summary ? "Deleting…" : "Delete"}</button>}
+        </div>
       </form></div>)}
       {moveTarget !== null && (<div className="ov" onClick={() => setMoveTarget(null)}><form className="modal project-modal" onClick={(e) => e.stopPropagation()} onSubmit={moveProject}>
         <h2>Move {activeProject?.name}</h2>

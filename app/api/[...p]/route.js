@@ -10,7 +10,7 @@ import { meetingAiRequest } from "../../../lib/meeting-ai";
 import { signupRequest } from "../../../lib/signup-api";
 import { cleanSubscription, pushPublicKey, pushToMembers } from "../../../lib/push";
 import { CHILD_KINDS, loadOrgMeta, organizationPath, organizationUsage, removeOrgMeta, saveOrgMeta, tenantSuspended } from "../../../lib/tenant-store";
-import { isPlatformAdmin, platformRequest } from "../../../lib/platform-api";
+import { deleteScope, deletionScope, isPlatformAdmin, platformRequest } from "../../../lib/platform-api";
 import { attachmentError, attachmentKind, descriptionError } from "../../../lib/limits";
 import { publicErrorMessage } from "../../../lib/http-error";
 import { verifyPassword } from "../../../lib/passwords";
@@ -1938,6 +1938,33 @@ async function h(req, p, m) {
       await removePushSubscriptions(others, [subscription.endpoint]).catch(() => {});
       await savePushSubscription(account.id, subscription);
       return J({ ok: true });
+    }
+    if (r === "workspace-delete") {
+      // Delete a project, a department / sub-company, or a whole company with everything in it.
+      // Projects and departments: an admin of the main company (or a platform admin); companies:
+      // platform admins only. First a preview, then the exact name must be typed.
+      const body = await req.json();
+      const kind = ["project", "unit", "company"].includes(body.kind) ? body.kind : "";
+      const id = String(body.id || "");
+      if (!kind || !id) return J({ error: "Choose what to delete" }, 400);
+      const platformAdmin = isPlatformAdmin(account.email);
+      const scope = await deletionScope(kind, id, account).catch((error) => error);
+      if (scope instanceof Error) return J({ error: scope.message }, scope.status || 500);
+      const meta = await loadOrgMeta([scope.target.organizationId, id].filter(Boolean));
+      const orgOf = kind === "project" ? scope.target.organizationId : id;
+      const rootId = meta.get(orgOf)?.parentId || orgOf;
+      const companyAdmin = (d.organizations.find((item) => item.id === rootId)?.adminIds || []).includes(account.id);
+      if (kind === "company" ? !platformAdmin : !(companyAdmin || platformAdmin)) {
+        return J({ error: kind === "company" ? "Only a platform admin can delete a company" : "Only an admin of the company can delete this" }, 403);
+      }
+      // Never leave the person deleting it without any project to open.
+      const left = d.projects.filter((item) => !scope.projectIds.includes(item.id) && item.members.some((entry) => entry.memberId === account.id && entry.status !== "disabled"));
+      const lastOne = !left.length;
+      if (body.preview) return J({ ok: true, summary: scope.summary, lastOne });
+      if (lastOne) return J({ error: "This would remove every project you can open. Create or join another project first." }, 400);
+      if (String(body.confirmName || "").trim() !== scope.target.name) return J({ error: `Type the name exactly (${scope.target.name}) to delete it` }, 400);
+      await deleteScope(scope);
+      return J({ ok: true, deleted: scope.summary, nextProjectId: left[0]?.id || "", openProjectDeleted: scope.projectIds.includes(project.id) });
     }
     if (r === "project-move") {
       // Moves the open project to the main company or to another of its departments / sub-companies.
