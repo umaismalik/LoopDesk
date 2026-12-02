@@ -571,6 +571,15 @@ export default function Page() {
       try { sessionStorage.setItem(OPEN_TASK, JSON.stringify(target)); } catch {}
       history.replaceState(null, "", "/");
     }
+    // A chat notification: open that conversation in Team Chat.
+    if (sp.get("chat")) {
+      const chatProject = sp.get("project") || "";
+      try {
+        if (chatProject) { localStorage.setItem(`rw-chat-active:${chatProject}`, sp.get("chat")); localStorage.setItem("rw-project", chatProject); }
+      } catch {}
+      setView("chat");
+      history.replaceState(null, "", "/");
+    }
     // A direct sign-up link to send to new companies: https://your-site/?start
     if (sp.has("start") && !localStorage.getItem("rw-key")) { setScreen("signup"); return; }
     if (sp.get("signup")) {
