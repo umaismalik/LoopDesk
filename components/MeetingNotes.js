@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import MonthlyTaskReport from "./MonthlyTaskReport";
+import MentionField, { MentionText } from "./MentionField";
+import { TASK_FILE_ACCEPT, taskFileError, taskFileKind } from "../lib/limits";
 
 const currentMonth = () => {
   const date = new Date();
@@ -59,6 +61,26 @@ const CLIP = "M21.4 11.1l-9.2 9.2a6 6 0 01-8.5-8.5l9.2-9.2a4 4 0 015.7 5.7l-9.2 
 const fileSize = (bytes) => bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round((bytes || 0) / 1024))} KB`;
 const toggled = (set, id) => { const next = new Set(set); if (next.has(id)) next.delete(id); else next.add(id); return next; };
 
+const PLAY = "M8 5v14l11-7z";
+const DOC = "M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8zM14 2v6h6M8 13h8M8 17h5";
+// One attachment: a picture shows a preview, a video a play button, a document its name. Clicking opens it.
+function FileTile({ file, kind, getUrl, onOpen }) {
+  const [thumb, setThumb] = useState("");
+  useEffect(() => {
+    let active = true;
+    if (kind === "image") getUrl(file).then((url) => { if (active) setThumb(url); }).catch(() => {});
+    return () => { active = false; };
+  }, [file.id, kind]); // eslint-disable-line react-hooks/exhaustive-deps
+  return <button type="button" className={"mn-tile " + kind} onClick={onOpen} title={kind === "document" ? "Open in a new tab" : "Open"}>
+    <span className="mn-tile-media">
+      {kind === "image" && (thumb ? <img src={thumb} alt="" loading="lazy" /> : <span className="mn-tile-wait" />)}
+      {kind === "video" && <span className="mn-tile-play"><Icon d={PLAY} size={22} /></span>}
+      {kind !== "image" && kind !== "video" && <Icon d={DOC} size={26} />}
+    </span>
+    <span className="mn-tile-name">{file.name}</span>
+  </button>;
+}
+
 /**
  * `openTarget` ({ note, month, task }) opens one meeting note on one task, as linked from a task
  * assignment email; `onTargetOpened` is called once it is shown.
@@ -92,6 +114,10 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   // Tagging teammates on a task: who is picked and the message, per task.
   const [tagDrafts, setTagDrafts] = useState({});
   const [commentDrafts, setCommentDrafts] = useState({});
+  // An upload in progress ({ taskId, name, pct }), the open picture / video, and view links already fetched.
+  const [upload, setUpload] = useState(null);
+  const [viewer, setViewer] = useState(null);
+  const fileLinksRef = useRef({});
   const [recordingUrls, setRecordingUrls] = useState([]);
   const [editAccess, setEditAccess] = useState(!!canManageContent);
   const [editAccessExpiresAt, setEditAccessExpiresAt] = useState(null);
@@ -231,7 +257,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     if (!note) { setError("That task is no longer in Meeting Notes, or it belongs to another project."); done(); return; }
     openNote(note);
     setSection("meetings");
-    setTab("tasks");
+    setTab(target.task === "-" ? "overview" : "tasks");
     const task = (note.tasks || []).find((item) => item.id === target.task);
     if (task) {
       setOpenGroups(new Set([task.assigneeId || "unassigned"]));
@@ -424,12 +450,44 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     const names = memberIds.map((id) => memberOf(id)?.name).filter(Boolean).join(", ");
     setNotice(`Tagged ${names}. They can see this task now and were notified.`);
   };
+  // Sends a file straight to storage with progress (files up to 400 MB never pass through the API).
+  const putFile = (url, file) => new Promise((resolve) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", url);
+    xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+    xhr.setRequestHeader("x-upsert", "false");
+    xhr.upload.onprogress = (event) => { if (event.lengthComputable) setUpload((current) => current && { ...current, pct: Math.round((event.loaded / event.total) * 100) }); };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) { resolve(""); return; }
+      let message = "";
+      try { const body = JSON.parse(xhr.responseText); message = body.message || body.error || ""; } catch {}
+      resolve(xhr.status === 413 || /exceed|too large|maximum allowed size/i.test(message)
+        ? `"${file.name}" is larger than storage currently allows. An admin needs to raise the upload limit to 400 MB in Supabase (Project Settings → Storage).`
+        : `Could not upload "${file.name}"${message ? `: ${message}` : "."}`);
+    };
+    xhr.onerror = () => resolve(`Uploading "${file.name}" was interrupted. Check your connection and try again.`);
+    xhr.send(file);
+  });
   const uploadTaskFiles = async (task, fileList) => {
     const files = [...(fileList || [])];
     if (!selected || !files.length) return;
     setBusy(true); setError(""); setNotice("");
     let latest = null;
     for (const file of files) {
+      const problem = taskFileError(file);
+      if (problem) { setError(problem); break; }
+      setUpload({ taskId: task.id, name: file.name, pct: 0 });
+      const start = await request({ action: "task-file-start", noteId: selected.id, taskId: task.id, name: file.name, size: file.size, type: file.type });
+      if (!start.ok) { setError(start.error || `Could not attach "${file.name}"`); break; }
+      if (start.direct) {
+        const failed = await putFile(start.uploadUrl, file);
+        if (failed) { setError(failed); break; }
+        const done = await request({ action: "task-file-done", noteId: selected.id, taskId: task.id, fileId: start.fileId, name: file.name, type: file.type });
+        if (!done.ok) { setError(done.error || `Could not attach "${file.name}"`); break; }
+        latest = done.note;
+        continue;
+      }
+      // Local storage: the file goes through the API.
       const form = new FormData();
       form.append("noteId", selected.id); form.append("taskId", task.id); form.append("file", file);
       try {
@@ -439,17 +497,58 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
         latest = result.note;
       } catch { setError(`Could not attach "${file.name}"`); break; }
     }
-    setBusy(false);
+    setUpload(null); setBusy(false);
     if (latest) { applyNote(latest); setNotice(files.length === 1 ? `"${files[0].name}" attached.` : "Files attached."); }
   };
-  const downloadTaskFile = async (task, file) => {
-    setError("");
-    const response = await fetch(`/api/meeting-task-file?note=${encodeURIComponent(selected.id)}&task=${encodeURIComponent(task.id)}&f=${encodeURIComponent(file.id)}&project=${encodeURIComponent(projectId)}`, { headers: { "x-key": keyValue } });
-    if (!response.ok) { setError((await response.json().catch(() => ({}))).error || "Could not open the file"); return; }
-    const url = URL.createObjectURL(await response.blob());
-    const link = document.createElement("a"); link.href = url; link.download = file.name; link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  // A link the browser can show or play directly: a time-limited storage link, or (local storage) the file itself.
+  const fileUrl = async (file) => {
+    const cached = fileLinksRef.current[file.id];
+    if (cached && Date.now() - cached.at < 45 * 60 * 1000) return cached.url;
+    const base = `/api/meeting-task-file?note=${encodeURIComponent(selected.id)}&task=${encodeURIComponent((selected.tasks || []).find((task) => (task.attachments || []).some((item) => item.id === file.id))?.id || "")}&f=${encodeURIComponent(file.id)}&project=${encodeURIComponent(projectId)}`;
+    const response = await fetch(base + "&link=1", { headers: { "x-key": keyValue } });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || "Could not open the file");
+    let url = result.url;
+    if (!url) {
+      const blob = await fetch(base, { headers: { "x-key": keyValue } });
+      if (!blob.ok) throw new Error("Could not open the file");
+      url = URL.createObjectURL(await blob.blob());
+    }
+    fileLinksRef.current[file.id] = { url, at: Date.now() };
+    return url;
   };
+  // Pictures and videos open here; documents open in a new tab.
+  const openFile = async (file) => {
+    setError("");
+    const kind = taskFileKind(file.name) || "document";
+    if (kind === "document") {
+      const tab = window.open("", "_blank");
+      try {
+        const url = await fileUrl(file);
+        if (tab) { tab.opener = null; tab.location.href = url; } else window.open(url, "_blank", "noopener");
+      } catch (openError) { tab?.close(); setError(openError.message); }
+      return;
+    }
+    setViewer({ file, kind, url: "" });
+    try {
+      const url = await fileUrl(file);
+      setViewer((current) => current?.file.id === file.id ? { ...current, url } : current);
+    } catch (openError) { setViewer(null); setError(openError.message); }
+  };
+  const downloadTaskFile = async (file) => {
+    try {
+      const url = await fileUrl(file);
+      const link = document.createElement("a");
+      link.href = url.startsWith("blob:") ? url : `${url}${url.includes("?") ? "&" : "?"}download=${encodeURIComponent(file.name)}`;
+      link.download = file.name; link.rel = "noopener"; link.click();
+    } catch (downloadError) { setError(downloadError.message); }
+  };
+  useEffect(() => {
+    if (!viewer) return undefined;
+    const close = (event) => { if (event.key === "Escape") setViewer(null); };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [viewer]);
   const removeTaskFile = async (task, file) => {
     if (!selected || !window.confirm(`Remove "${file.name}" from this task?`)) return;
     setBusy(true); setError("");
@@ -559,6 +658,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   const canEditTask = (task) => !!canManageContent || assignedToMe(task);
   const hasOwnEditable = !!selected?.tasks?.some(assignedToMe);
   const teammates = members.filter((member) => member.role !== "Client" && member.status === "active" && member.id !== me?.id);
+  const mentionPeople = teammates.map((member) => ({ id: member.id, name: member.name, role: member.role }));
   const myAccessRequest = accessRequests.find((item) => item.memberId === me?.id && item.projectId === projectId && item.status === "pending");
   const pendingAccessRequests = accessRequests.filter((item) => item.status === "pending");
 
@@ -751,7 +851,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
         {tab === "overview" && <div className="mn-pane">
           <section className="mn-block">
             <h3>Key points</h3>
-            <textarea disabled={!canManageContent} rows="7" maxLength="20000" value={selected.summary} onChange={(event) => setSelected({ ...selected, summary: event.target.value })} placeholder="Decisions, progress, blockers and next steps…" />
+            <MentionField as="textarea" people={mentionPeople} disabled={!canManageContent} rows="7" maxLength="20000" value={selected.summary || ""} onChange={(event) => setSelected({ ...selected, summary: event.target.value })} placeholder="Decisions, progress, blockers and next steps… Type @ to mention someone." />
           </section>
           {!!selected.participantSummaries?.length && <section className="mn-block">
             <h3>Member updates <small>{selected.participantSummaries.length} member{selected.participantSummaries.length === 1 ? "" : "s"}</small>
@@ -865,18 +965,19 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
               {panel === "context" && <div className="mn-task-panel">
                 <b><Icon d={CONTEXT} size={14} />Description</b>
                 {editable
-                  ? <textarea rows="4" maxLength="2000" value={task.description || ""} onChange={(event) => updateTask({ description: event.target.value })} placeholder="Details of the task: background, links, what done looks like…" aria-label="Task description" />
-                  : <p>{task.description}</p>}
+                  ? <MentionField as="textarea" people={mentionPeople} rows="4" maxLength="2000" value={task.description || ""} onChange={(event) => updateTask({ description: event.target.value })} placeholder="Details of the task… Type @ to mention someone." aria-label="Task description" />
+                  : <p><MentionText text={task.description} people={members} /></p>}
               </div>}
               {panel === "files" && <div className="mn-task-panel">
                 <b><Icon d={CLIP} size={14} />Attachments</b>
-                {!!task.attachments?.length && <ul className="mn-files">{task.attachments.map((file) => <li key={file.id}>
-                  <button type="button" className="mn-file" onClick={() => downloadTaskFile(task, file)} title="Download">{file.name}</button>
-                  <small>{fileSize(file.size)} · {file.by} · {dateLabel(String(file.at || "").slice(0, 10))}</small>
-                  {(canManageContent || file.byId === me?.id) && <button type="button" className="ic dl" disabled={busy} onClick={() => removeTaskFile(task, file)}>Remove</button>}
+                {!!task.attachments?.length && <ul className="mn-tiles">{task.attachments.map((file) => <li key={file.id}>
+                  <FileTile file={file} kind={taskFileKind(file.name) || "document"} getUrl={fileUrl} onOpen={() => openFile(file)} />
+                  <small>{fileSize(file.size)} · {file.by}</small>
+                  {(canManageContent || file.byId === me?.id) && <button type="button" className="mn-tile-remove" disabled={busy} onClick={() => removeTaskFile(task, file)} aria-label={`Remove ${file.name}`} title="Remove">×</button>}
                 </li>)}</ul>}
                 {!task.attachments?.length && <p className="mn-files-empty">No files yet.</p>}
-                {editable && <label className="mn-attach"><input type="file" multiple disabled={busy} onChange={(event) => { uploadTaskFiles(task, event.target.files); event.target.value = ""; }} /><span>{busy ? "Uploading…" : "Attach files"}</span><small>Designs, screenshots, documents…</small></label>}
+                {upload?.taskId === task.id && <div className="mn-upload" role="status"><span>Uploading {upload.name}… {upload.pct}%</span><i><b style={{ width: `${upload.pct}%` }} /></i></div>}
+                {editable && <label className="mn-attach"><input type="file" multiple accept={TASK_FILE_ACCEPT} disabled={busy} onChange={(event) => { uploadTaskFiles(task, event.target.files); event.target.value = ""; }} /><span>{upload ? "Uploading…" : "Attach files"}</span><small>Images, videos and documents, up to 400 MB each</small></label>}
               </div>}
               {panel === "tag" && editable && <div className="mn-task-panel">
                 <b><Icon d={TAG} size={14} />Tag a teammate</b>
@@ -889,8 +990,8 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
                 <button type="button" className="btn" disabled={busy || !(tagDrafts[task.id]?.ids || []).length} onClick={() => tagTeammates(task)}>{busy ? "Tagging…" : "Tag and notify"}</button>
               </div>}
               {(canManageContent || assignedToMe(task) || taggedMe(task)) && <div className="mn-comments">
-                {(task.comments || []).map((comment) => <p key={comment.id}><b>{comment.by}</b><small>{dateLabel(comment.createdAt.slice(0, 10))}</small><br />{comment.text}</p>)}
-                <div><input maxLength="2000" placeholder="Write a comment…" value={commentDrafts[task.id] || ""} onChange={(event) => setCommentDrafts({ ...commentDrafts, [task.id]: event.target.value })} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addComment(task); } }} /><button type="button" className="btn alt" disabled={busy || !(commentDrafts[task.id] || "").trim()} onClick={() => addComment(task)}>Comment</button></div>
+                {(task.comments || []).map((comment) => <p key={comment.id}><b>{comment.by}</b><small>{dateLabel(comment.createdAt.slice(0, 10))}</small><br /><MentionText text={comment.text} people={members} /></p>)}
+                <div><MentionField className="mn-comment-field" people={mentionPeople} maxLength="2000" placeholder="Write a comment… Type @ to mention someone" value={commentDrafts[task.id] || ""} onChange={(event) => setCommentDrafts((drafts) => ({ ...drafts, [task.id]: event.target.value }))} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addComment(task); } }} /><button type="button" className="btn alt" disabled={busy || !(commentDrafts[task.id] || "").trim()} onClick={() => addComment(task)}>Comment</button></div>
               </div>}
             </article>;
             })}</div>}
@@ -908,6 +1009,21 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
           <button className="btn" disabled={busy || JSON.stringify(selected) === baselineRef.current} onClick={save}>{busy ? "Saving…" : "Save changes"}</button>
         </footer>}
       </article>}
+    </div>}
+
+    {viewer && <div className="ov mn-viewer" onClick={() => setViewer(null)} role="dialog" aria-modal="true" aria-label={viewer.file.name}>
+      <div className="mn-viewer-box" onClick={(event) => event.stopPropagation()}>
+        <header>
+          <b title={viewer.file.name}>{viewer.file.name}</b>
+          <button type="button" className="btn alt" disabled={!viewer.url} onClick={() => downloadTaskFile(viewer.file)}>Download</button>
+          <button type="button" className="mn-viewer-close" onClick={() => setViewer(null)} aria-label="Close">×</button>
+        </header>
+        <div className="mn-viewer-body">
+          {!viewer.url && <span className="mn-tile-wait big" aria-label="Loading" />}
+          {viewer.url && viewer.kind === "image" && <img src={viewer.url} alt={viewer.file.name} />}
+          {viewer.url && viewer.kind === "video" && <video src={viewer.url} controls autoPlay playsInline preload="metadata">Your browser cannot play this video. Use Download.</video>}
+        </div>
+      </div>
     </div>}
   </section>;
 }

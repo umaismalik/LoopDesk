@@ -1505,6 +1505,9 @@ grant execute on function public.apply_workspace_changes(jsonb) to service_role;
 insert into storage.buckets (id, name, public)
 values ('uploads', 'uploads', false)
 on conflict (id) do nothing;
+-- Meeting-task attachments (videos included) go straight from the browser to storage, up to 400 MB each.
+-- The project's own upload limit (Supabase dashboard: Project Settings → Storage) must be at least this.
+update storage.buckets set file_size_limit = 419430400 where id = 'uploads';
 
 -- ---------------------------------------------------------------------------------------------
 -- Live updates and team chat (added later; safe to re-run).

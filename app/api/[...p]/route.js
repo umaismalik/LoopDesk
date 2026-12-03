@@ -2,7 +2,7 @@ import path from "path";
 import crypto from "crypto";
 import { SEED } from "../../../lib/seed";
 import { sendEmail } from "../../../lib/email";
-import { getWorkspaceMemberCount, loadDb, loadLoginDb, loadPublicFlowDb, loadProjectTicketIds, loadClientTickets, deleteTicketFiles, loadTicketSummaries, loadTicketAccess, loadMeetingTaskRows, saveDb, createLoginSession, putFile, getFile, delFile, remote, savePushSubscription, removePushSubscriptions } from "../../../lib/store";
+import { getWorkspaceMemberCount, loadDb, loadLoginDb, loadPublicFlowDb, loadProjectTicketIds, loadClientTickets, deleteTicketFiles, loadTicketSummaries, loadTicketAccess, loadMeetingTaskRows, saveDb, createLoginSession, putFile, getFile, delFile, fileUploadUrl, fileViewUrl, fileStart, remote, savePushSubscription, removePushSubscriptions } from "../../../lib/store";
 import { check } from "../../../lib/reminders";
 import { carriedOverTasks, monthlyReport, rowsOfNotes } from "../../../lib/meeting-report";
 import { liveRequest, bumpProjectVersion } from "../../../lib/live-api";
@@ -11,7 +11,7 @@ import { signupRequest } from "../../../lib/signup-api";
 import { cleanSubscription, pushPublicKey, pushToMembers } from "../../../lib/push";
 import { CHILD_KINDS, loadOrgMeta, organizationPath, organizationUsage, removeOrgMeta, saveOrgMeta, tenantSuspended } from "../../../lib/tenant-store";
 import { deleteScope, deletionScope, isPlatformAdmin, platformRequest } from "../../../lib/platform-api";
-import { attachmentError, attachmentKind, descriptionError } from "../../../lib/limits";
+import { attachmentError, attachmentKind, descriptionError, taskFileError, taskFileKind } from "../../../lib/limits";
 import { publicErrorMessage } from "../../../lib/http-error";
 import { verifyPassword } from "../../../lib/passwords";
 import { deliverDocutectOutbox, docutectEventsForEdit, docutectProjectId, docutectWebhook, keepDocutectFields, queueDocutectEvents, replyToDocutectCustomer } from "../../../lib/docutect-sync";
@@ -254,8 +254,33 @@ const fileSignatureOk = (name, buf) => {
   if (["docx", "xlsx", "pptx"].includes(ext)) return hex.startsWith("504b0304");
   if (["doc", "xls", "ppt"].includes(ext)) return hex.startsWith("d0cf11e0a1b11ae1");
   if (["txt", "csv"].includes(ext)) return !buf.subarray(0, 4096).includes(0);
+  if (["mp4", "m4v", "mov"].includes(ext)) return ["ftyp", "moov", "mdat", "wide", "free", "skip", "pnot"].includes(ascii.slice(4, 8));
+  if (ext === "webm") return hex.startsWith("1a45dfa3");
+  if (ext === "ogv") return ascii.startsWith("OggS");
   return false;
 };
+// Teammates written as "@Full Name" in a text (a name followed by a letter or digit is not a match).
+const mentionedIn = (text, people) => {
+  const value = String(text || "").toLowerCase();
+  if (!value.includes("@")) return [];
+  return people.filter((person) => {
+    const tag = "@" + String(person.name || "").toLowerCase();
+    if (tag === "@") return false;
+    for (let at = value.indexOf(tag); at >= 0; at = value.indexOf(tag, at + 1)) {
+      const next = value[at + tag.length];
+      if (!next || !/[\p{L}\p{N}]/u.test(next)) return true;
+    }
+    return false;
+  });
+};
+// Who is mentioned in `after` and was not already in `before`, never the writer.
+const newMentions = (before, after, people, writerId) => {
+  const already = new Set(mentionedIn(before, people).map((person) => person.id));
+  return mentionedIn(after, people).filter((person) => !already.has(person.id) && person.id !== writerId);
+};
+// Task attachment ids carry a signature, so a finished upload can only be attached to the task it was started for.
+const FILE_SECRET = () => process.env.SUPABASE_SERVICE_KEY || process.env.CRON_SECRET || "loopdesk-local";
+const taskFileSig = (noteId, taskId, token) => crypto.createHmac("sha256", FILE_SECRET()).update(`${noteId}:${taskId}:${token}`).digest("hex").slice(0, 16);
 const sameIds = (a, b) => JSON.stringify([...(a || [])].sort()) === JSON.stringify([...(b || [])].sort());
 // Field-order-insensitive comparison that ignores values the server maintains itself.
 const SERVER_TICKET_FIELDS = new Set(["rem", "attachments", "clientRef", "raisedBy"]);
@@ -441,15 +466,15 @@ ${link ? `<a href="${link}" style="display:inline-block;padding:9px 16px;backgro
 }
 // Tells people about one meeting task (a team member's update, or being tagged on it): an email and a
 // laptop / phone notification each. Never throws, so the change itself is always saved and answered.
-async function notifyTask({ to, subject, intro, lines = [], note, task, projectId, projectName, site, push }) {
+async function notifyTask({ to, subject, intro, lines = [], note, task, projectId, projectName, site, push, button = "Open task" }) {
   const people = (to || []).filter(Boolean);
   if (!people.length) return { sent: 0, failed: 0 };
   const link = site ? meetingTaskLink(site, note, task, projectId) : "";
   const card = `<table role="presentation" style="border-collapse:separate;width:100%;margin:0 0 6px"><tr><td style="padding:12px 14px;border:1px solid #e5e8f0;border-radius:10px;background:#f8f9fd">
 <div style="font-size:15px;font-weight:700;color:#0f172a;margin:0 0 4px">${emailHtml(task.title)}</div>
-<div style="font-size:12.5px;color:#64748b;margin:0 0 ${lines.length || link ? "10px" : "0"}">${emailHtml(note.title)}${projectName ? ` · ${emailHtml(projectName)}` : ""} · ${emailHtml(task.status || "Open")}</div>
+<div style="font-size:12.5px;color:#64748b;margin:0 0 ${lines.length || link ? "10px" : "0"}">${task.id === "-" ? "Meeting notes" : emailHtml(note.kind === "task-list" ? "Task" : note.title)}${projectName ? ` · ${emailHtml(projectName)}` : ""}${task.id === "-" ? "" : ` · ${emailHtml(task.status || "Open")}`}</div>
 ${lines.length ? `<ul style="margin:0 0 ${link ? "12px" : "0"};padding-left:18px;font-size:13px;color:#334155">${lines.map((line) => `<li style="margin:0 0 3px">${emailHtml(line)}</li>`).join("")}</ul>` : ""}
-${link ? `<a href="${link}" style="display:inline-block;padding:9px 16px;background:#4f46e5;color:#ffffff;border-radius:8px;text-decoration:none;font-weight:700;font-size:13px">Open task</a>` : ""}
+${link ? `<a href="${link}" style="display:inline-block;padding:9px 16px;background:#4f46e5;color:#ffffff;border-radius:8px;text-decoration:none;font-weight:700;font-size:13px">${emailHtml(button)}</a>` : ""}
 </td></tr></table>`;
   try {
     const [mails] = await Promise.all([
@@ -1067,6 +1092,8 @@ async function h(req, p, m) {
       const task = note && (note.tasks || []).find((item) => item.id === u.searchParams.get("task"));
       const file = task && taskVisibleTo(task, me) && (task.attachments || []).find((item) => item.id === u.searchParams.get("f"));
       if (!file) return J({ error: "Attachment not found" }, 404);
+      // A time-limited link the browser uses directly (images, video streaming, big downloads).
+      if (u.searchParams.get("link")) return J({ url: await fileViewUrl(path.basename(file.id)), name: file.name, type: file.type || "", kind: taskFileKind(file.name) });
       const buf = await getFile(path.basename(file.id));
       if (!buf) return J({ error: "The file is missing" }, 404);
       return new Response(buf, { headers: { "Content-Type": file.type || "application/octet-stream", "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`, "Cache-Control": "private, no-store" } });
@@ -1491,10 +1518,10 @@ async function h(req, p, m) {
       if ((task.attachments || []).length >= 20) return J({ error: "A task can have up to 20 attachments" }, 400);
       const f = formData.get("file");
       if (!f || typeof f.arrayBuffer !== "function") return J({ error: "File is missing" }, 400);
-      const fileProblem = attachmentError(f);
-      if (fileProblem) return J({ error: fileProblem }, f.size > 0 && attachmentKind(f.name) ? 413 : 400);
+      const fileProblem = taskFileError(f);
+      if (fileProblem) return J({ error: fileProblem }, f.size > 0 && taskFileKind(f.name) ? 413 : 400);
       const buffer = Buffer.from(await f.arrayBuffer());
-      if (!fileSignatureOk(f.name, buffer)) return J({ error: `"${f.name}" content does not match its file type. Upload a genuine image or document.` }, 400);
+      if (!fileSignatureOk(f.name, buffer)) return J({ error: `"${f.name}" content does not match its file type. Upload a genuine image, video or document.` }, 400);
       const id = "task-" + uid() + path.extname(f.name || "").toLowerCase().slice(0, 10);
       await putFile(id, buffer, f.type);
       const attachment = { id, name: String(f.name || "file").slice(0, 200), size: f.size, type: f.type || "", by: me.name, byId: account.id, at: new Date().toISOString() };
@@ -1566,6 +1593,22 @@ async function h(req, p, m) {
       const canEditMeetingContent = ["Admin", "Collaborator"].includes(me.role) || activeMeetingGrant;
       const canManageAllMeetingContent = ["Admin", "Collaborator"].includes(me.role);
       const canEditMemberContent = (memberId) => canManageAllMeetingContent || (activeMeetingGrant && String(memberId) === account.id);
+      // Who can be @mentioned: the project's active team (not clients).
+      const team = activeMembers.filter((member) => project.members.some((entry) => entry.memberId === member.id && entry.role !== "Client"));
+      // Mentioned teammates can see and comment on the task, like tagged ones.
+      const addMentions = (task, people) => { if (people.length) task.mentions = [...new Set([...(task.mentions || []), ...people.map((person) => person.id)])]; };
+      const quote = (text) => `</p><p style="margin:0 0 14px;padding:10px 12px;border-left:3px solid #4f46e5;background:#f8f9fd;white-space:pre-wrap">${emailHtml(String(text).slice(0, 600))}`;
+      // where: "comment" | "description" | "notes"
+      const tellMentioned = (note, task, people, where, text) => !people.length ? null : notifyTask({
+        to: people,
+        subject: where === "notes" ? `${me.name} mentioned you in the meeting notes: ${note.title}` : `${me.name} mentioned you on a task: ${task.title}`,
+        intro: where === "notes"
+          ? `<b>${emailHtml(me.name)}</b> mentioned you in the notes of the meeting <b>${emailHtml(note.title)}</b>. Please take a look.${quote(text)}`
+          : `<b>${emailHtml(me.name)}</b> mentioned you in ${where === "comment" ? "a comment on" : "the description of"} the task <b>${emailHtml(task.title)}</b>${inNoteHtml(note)}. Please take a look.${quote(text)}`,
+        note, task: where === "notes" ? { id: "-", title: note.title } : task, projectId: project.id, projectName: project.name, site: browserSiteUrl(u.origin),
+        button: where === "notes" ? "View meeting notes" : "View task",
+        push: { title: `${me.name} mentioned you`, body: `${where === "notes" ? note.title : task.title} · ${String(text).slice(0, 120)}` },
+      });
       if (b.action === "request-edit-access") {
         if (["Admin", "Collaborator"].includes(me.role)) return J({ ok: true, canEdit: true });
         const existing = d.meetingEditRequests.find((item) => item.projectId === project.id && item.memberId === account.id && (item.status === "pending" || (item.status === "approved" && item.expiresAt > Date.now())));
@@ -1763,7 +1806,7 @@ async function h(req, p, m) {
         const dueDate = String(b.dueDate || "");
         if (!title) return J({ error: "Enter what needs to be done" }, 400);
         if (dueDate && (!/^\d{4}-\d{2}-\d{2}T/.test(dueDate) || !Number.isFinite(new Date(dueDate).getTime()))) return J({ error: "Enter a valid deadline" }, 400);
-        let task, lines = [];
+        let task, lines = [], mentioned = [];
         if (b.action === "own-task-add") {
           if ((note.tasks || []).length >= 200) return J({ error: "This meeting note already has the maximum number of tasks" }, 400);
           task = {
@@ -1772,21 +1815,25 @@ async function h(req, p, m) {
             completedAt: status === "Completed" ? new Date().toISOString() : "", mentions: [], attachments: [],
           };
           note.tasks = [...(note.tasks || []), task];
+          mentioned = newMentions("", description, team, account.id);
           lines = [`Priority: ${priority}`, ...(dueDate ? [`Deadline: ${deadlineLabel(dueDate)}`] : []), ...(description ? [description.slice(0, 300)] : [])];
         } else {
           task = (note.tasks || []).find((item) => item.id === String(b.taskId || ""));
           if (!task) return J({ error: "Task not found" }, 404);
           if (task.assigneeId !== account.id) return J({ error: "You can edit only tasks assigned to you" }, 403);
           const before = { ...task };
+          mentioned = newMentions(before.description, description, team, account.id);
           if (task.dueDate !== dueDate) task.remindersSent = [];
           const completedAt = status === "Completed" ? (task.status === "Completed" && task.completedAt) || new Date().toISOString() : "";
           Object.assign(task, { title, description, priority, status, dueDate, completedAt });
           lines = taskChangeLines(before, task);
           if (!lines.length) return J({ ok: true, note: visibleNote(note, me) });
         }
+        addMentions(task, mentioned);
         note.updatedAt = new Date().toISOString();
         await save(d);
         await tellManagers(note, task, b.action === "own-task-add" ? "added a task" : "updated a task", lines);
+        await tellMentioned(note, task, mentioned, "description", description);
         return J({ ok: true, note: visibleNote(note, me) });
       }
       if (b.action === "own-task-remove") {
@@ -1821,7 +1868,8 @@ async function h(req, p, m) {
         await save(d);
         const result = await notifyTask({
           to: tagged, subject: `${me.name} tagged you on a task: ${task.title}`,
-          intro: `<b>${emailHtml(me.name)}</b> tagged you on a task${inNoteHtml(note)}${message ? `:</p><p style="margin:0 0 14px;padding:10px 12px;border-left:3px solid #4f46e5;background:#f8f9fd">${emailHtml(message)}` : "."}`,
+          button: "View task",
+          intro: `<b>${emailHtml(me.name)}</b> tagged you on the task <b>${emailHtml(task.title)}</b>${inNoteHtml(note)} and would like you to take a look${message ? `:</p><p style="margin:0 0 14px;padding:10px 12px;border-left:3px solid #4f46e5;background:#f8f9fd">${emailHtml(message)}` : "."}`,
           note, task, projectId: project.id, projectName: project.name, site,
           push: { title: `${me.name} tagged you`, body: `${task.title}${message ? " · " + message : ""}` },
         });
@@ -1833,12 +1881,16 @@ async function h(req, p, m) {
         const text = String(b.text || "").trim().slice(0, 2000);
         if (!task || !text) return J({ error: "Task or comment is missing" }, 400);
         if (!isManager && task.assigneeId !== account.id && !(task.mentions || []).includes(account.id)) return J({ error: "You can comment only on tasks assigned to you or that you were tagged on" }, 403);
-        task.comments = [...(task.comments || []), { id: uid().slice(0, 12), by: me.name, byId: account.id, text, createdAt: new Date().toISOString() }].slice(-100);
+        const mentioned = newMentions("", text, team, account.id);
+        task.comments = [...(task.comments || []), { id: uid().slice(0, 12), by: me.name, byId: account.id, text, createdAt: new Date().toISOString(), ...(mentioned.length ? { mentions: mentioned.map((person) => person.id) } : {}) }].slice(-100);
+        addMentions(task, mentioned);
         note.updatedAt = new Date().toISOString();
         await save(d);
+        await tellMentioned(note, task, mentioned, "comment", text);
         // The Admins and Collaborators hear about a team member's comment, and the assignee about anyone else's.
         const assignee = task.assigneeId && task.assigneeId !== account.id ? d.members.find((member) => member.id === task.assigneeId && member.status !== "disabled") : null;
-        const to = [...(isManager ? [] : projectManagers(d, project, account.id)), ...(assignee ? [assignee] : [])].filter((person, index, list) => list.findIndex((item) => item.id === person.id) === index);
+        // Anyone mentioned already got their own email above.
+        const to = [...(isManager ? [] : projectManagers(d, project, account.id)), ...(assignee ? [assignee] : [])].filter((person, index, list) => list.findIndex((item) => item.id === person.id) === index && !mentioned.some((item) => item.id === person.id));
         await notifyTask({
           to, subject: `${me.name} commented on a task: ${task.title}`,
           intro: `<b>${emailHtml(me.name)}</b> commented on a task${inNoteHtml(note)}:</p><p style="margin:0 0 14px;padding:10px 12px;border-left:3px solid #4f46e5;background:#f8f9fd">${emailHtml(text)}`,
@@ -1846,6 +1898,38 @@ async function h(req, p, m) {
           push: { title: `${me.name} commented`, body: `${task.title} · ${text}` },
         });
         return J({ ok: true, note: visibleNote(note, me) });
+      }
+      if (b.action === "task-file-start" || b.action === "task-file-done") {
+        // Big files go straight from the browser to storage: "start" checks the file and returns a one-time
+        // upload link; after the upload, "done" checks what arrived and attaches it to the task. With local
+        // storage there is no link and the browser posts the file to /api/meeting-task-file instead.
+        const task = (note.tasks || []).find((item) => item.id === String(b.taskId || ""));
+        if (!task) return J({ error: "Task not found" }, 404);
+        if (!isManager && task.assigneeId !== account.id) return J({ error: "You can attach files only to tasks assigned to you" }, 403);
+        if ((task.attachments || []).length >= 20) return J({ error: "A task can have up to 20 attachments" }, 400);
+        const name = String(b.name || "file").slice(0, 200), type = String(b.type || "").slice(0, 120);
+        if (b.action === "task-file-start") {
+          const problem = taskFileError({ name, size: Number(b.size) || 0, type });
+          if (problem) return J({ error: problem }, 400);
+          if (!remote) return J({ ok: true, direct: false });
+          const token = uid();
+          const fileId = `task-${token}-${taskFileSig(note.id, task.id, token)}${path.extname(name).toLowerCase().slice(0, 10)}`;
+          return J({ ok: true, direct: true, fileId, uploadUrl: await fileUploadUrl(fileId) });
+        }
+        const fileId = path.basename(String(b.fileId || ""));
+        const parts = fileId.match(/^task-([a-f0-9]{32})-([a-f0-9]{16})(\.[a-z0-9]{1,9})?$/);
+        if (!parts || parts[2] !== taskFileSig(note.id, task.id, parts[1]) || (parts[3] || "") !== path.extname(name).toLowerCase().slice(0, 10)) return J({ error: "This upload does not belong to this task" }, 400);
+        if ((task.attachments || []).some((item) => item.id === fileId)) return J({ ok: true, note: visibleNote(note, me) });
+        const stored = await fileStart(fileId);
+        if (!stored) return J({ error: `"${name}" did not finish uploading. Try again.` }, 400);
+        const problem = taskFileError({ name, size: stored.size, type }) || (fileSignatureOk(name, stored.head) ? "" : `"${name}" content does not match its file type. Upload a genuine image, video or document.`);
+        if (problem) { await delFile(fileId).catch(() => {}); return J({ error: problem }, 400); }
+        const attachment = { id: fileId, name, size: stored.size, type, by: me.name, byId: account.id, at: new Date().toISOString() };
+        task.attachments = [...(task.attachments || []), attachment];
+        note.updatedAt = new Date().toISOString();
+        await save(d);
+        await tellManagers(note, task, "attached a file", [attachment.name]);
+        return J({ ok: true, note: visibleNote(note, me), attachment });
       }
       if (b.action === "task-file-remove") {
         const task = (note.tasks || []).find((item) => item.id === String(b.taskId || ""));
@@ -1894,6 +1978,12 @@ async function h(req, p, m) {
               : taskSignature(submitted) !== taskSignature(previous));
           })) return J({ error: "Temporary edit access only allows changes to tasks assigned to you; you cannot add, remove, reassign, or edit another member's tasks" }, 403);
         }
+        const taskMentions = tasks.map((task) => {
+          const people = newMentions(previousTasks.find((previous) => previous.id === task.id)?.description || "", task.description, team, account.id);
+          addMentions(task, people);
+          return { task, people };
+        }).filter((item) => item.people.length);
+        const notesMentioned = newMentions(note.summary, summary, team, account.id);
         note.title = title; note.summary = summary; note.transcript = transcript;
         note.participantSummaries = participantSummaries; note.tasks = tasks; note.updatedAt = new Date().toISOString();
         await save(d);
@@ -1905,6 +1995,8 @@ async function h(req, p, m) {
           }
         }
         const taskEmailResults = await emailAssignedTasks(d, { tasks, previousTasks, title, projectName: project.name, note, projectId: project.id, site: browserSiteUrl(u.origin) });
+        for (const { task, people } of taskMentions) await tellMentioned(note, task, people, "description", task.description);
+        await tellMentioned(note, null, notesMentioned, "notes", summary);
         return J({
           ok: true, note: visibleNote(note, me),
           taskEmailsSent: taskEmailResults.filter((result) => result.sent).length,

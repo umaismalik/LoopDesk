@@ -229,3 +229,4 @@ html[data-theme="dark"] .mn-carried-in-head small{color:hsl(15 79% 68%)}
 html[data-theme="dark"] .mn-carried-in li button{background:var(--card)}
 html[data-theme="dark"] .mn-carried-in li button:hover{background:var(--card-2)}
 html[data-theme="dark"] .mn-overdue-chip{color:var(--bad-ink,hsl(4 76% 68%));background:var(--card-2);border:1px solid hsl(3 40% 30%)}
+html[data-theme="dark"] .mn-tile-wait.big{border-top-color:var(--line)}

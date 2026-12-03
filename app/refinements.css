@@ -280,3 +280,49 @@ button,a,select,summary,label,[role=tab],input[type=checkbox],input[type=radio]{
   .mn-row-main{order:-1;flex-basis:100%}
   .mn-quick-row{grid-template-columns:1fr}
 }
+
+/* @mentions: typing "@" lists teammates under the field */
+.mention-field{position:relative;display:block;min-width:0}
+.mention-field>input,.mention-field>textarea{width:100%}
+.mn-comments>div .mn-comment-field{flex:1}
+.mention-list{position:absolute;left:0;top:calc(100% + 4px);z-index:40;list-style:none;margin:0;padding:4px;min-width:220px;max-width:min(320px,100%);background:var(--card);border:1px solid var(--line-2);border-radius:var(--radius-sm);box-shadow:var(--shadow-md)}
+.mention-list button{display:flex;align-items:center;gap:8px;width:100%;padding:7px 8px;border:0;border-radius:8px;background:none;font:inherit;text-align:left;cursor:pointer;color:var(--ink)}
+.mention-list button.on{background:var(--pri-soft)}
+.mention-list i{flex:none;display:grid;place-items:center;width:26px;height:26px;border-radius:50%;background:var(--av,#4f46e5);color:#fff;font-style:normal;font-size:11px;font-weight:700}
+.mention-list b{flex:1;font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mention-list small{font-size:11px;color:var(--mut)}
+.mention{color:var(--pri-ink);background:var(--pri-soft);border-radius:4px;padding:0 3px;font-weight:600}
+@media (pointer:coarse){.mention-list button{min-height:44px}}
+
+/* Task attachments: tiles that open a picture or video here, or a document in a new tab */
+.mn-tiles{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:10px}
+.mn-tiles li{position:relative;display:grid;gap:4px;min-width:0}
+.mn-tiles li>small{font-size:11.5px;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mn-tile{display:grid;gap:6px;width:100%;padding:0;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--card);cursor:pointer;overflow:hidden;font:inherit;color:var(--ink);text-align:left}
+.mn-tile:hover{border-color:var(--pri);box-shadow:var(--shadow-sm)}
+.mn-tile-media{display:grid;place-items:center;aspect-ratio:4/3;background:var(--card-2);color:var(--mut);overflow:hidden}
+.mn-tile-media img{width:100%;height:100%;object-fit:cover}
+.mn-tile.video .mn-tile-media{background:#0f172a;color:#fff}
+.mn-tile-play{display:grid;place-items:center;width:44px;height:44px;border-radius:50%;background:rgba(255,255,255,.18);padding-left:3px}
+.mn-tile-name{padding:0 8px 8px;font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mn-tile-wait{width:22px;height:22px;border-radius:50%;border:2px solid var(--line-2);border-top-color:var(--pri);animation:mn-spin .8s linear infinite}
+.mn-tile-wait.big{width:36px;height:36px;border-color:rgba(255,255,255,.25);border-top-color:#fff}
+@keyframes mn-spin{to{transform:rotate(360deg)}}
+.mn-tile-remove{position:absolute;top:6px;right:6px;display:grid;place-items:center;width:26px;height:26px;border:0;border-radius:50%;background:rgba(15,23,42,.65);color:#fff;font-size:17px;line-height:1;cursor:pointer}
+.mn-tile-remove:hover{background:var(--bad)}
+.mn-upload{display:grid;gap:5px;font-size:12.5px;color:var(--ink-2)}
+.mn-upload i{display:block;height:6px;border-radius:99px;background:var(--line);overflow:hidden}
+.mn-upload b{display:block;height:100%;background:var(--pri);border-radius:inherit;transition:width .2s}
+
+/* Picture / video viewer */
+.mn-viewer{background:rgba(2,6,23,.86);padding:clamp(8px,3vw,28px)}
+.mn-viewer-box{display:grid;grid-template-rows:auto 1fr;gap:10px;width:min(1200px,100%);height:min(100%,calc(100dvh - 32px));min-height:0}
+.mn-viewer-box header{display:flex;align-items:center;gap:10px;color:#fff;min-width:0}
+.mn-viewer-box header b{flex:1;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mn-viewer-box header .btn.alt{background:rgba(255,255,255,.1);border-color:rgba(255,255,255,.25);color:#fff}
+.mn-viewer-close{display:grid;place-items:center;width:38px;height:38px;border:0;border-radius:50%;background:rgba(255,255,255,.12);color:#fff;font-size:24px;line-height:1;cursor:pointer}
+.mn-viewer-close:hover{background:rgba(255,255,255,.22)}
+.mn-viewer-body{display:grid;place-items:center;min-height:0;overflow:hidden}
+.mn-viewer-body img,.mn-viewer-body video{max-width:100%;max-height:100%;border-radius:10px;background:#000;object-fit:contain}
+.mn-viewer-body video{width:100%}
+@media (max-width:640px){.mn-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
