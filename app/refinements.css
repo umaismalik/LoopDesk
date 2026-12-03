@@ -267,6 +267,7 @@ button,a,select,summary,label,[role=tab],input[type=checkbox],input[type=radio]{
 .mn-quick{gap:12px}
 .mn-quick label small{color:var(--mut);font-weight:400}
 .mn-quick-row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.mn-quick-week{font-size:13px;font-weight:600;color:var(--mut);font-family:var(--font-sans)}
 .mn-quick-hint{display:block;margin-top:4px;font-size:12px;font-weight:400;color:var(--mut)}
 .mn-quick select:disabled{opacity:.7}
 @media (pointer:coarse){.mn-row{min-height:52px}}
