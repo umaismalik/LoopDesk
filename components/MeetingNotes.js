@@ -32,6 +32,10 @@ const weekTitle = (monday) => {
 // The month a week belongs to: the one holding its Thursday, so most of its days (ISO weeks).
 const monthOfWeek = (monday) => addDays(monday, 3).slice(0, 7);
 const PERIOD_KEY = "rw-mn-period";
+const SECTION_KEY = "rw-mn-section";
+// The server's name for the weekly list of tasks added without a meeting.
+const TASK_LIST_TITLE = "Tasks outside meetings";
+const EMPTY_QUICK = { title: "", assigneeId: null, dueDate: "", priority: "Medium", description: "", noteId: "" };
 const monthTitle = (value) => new Date(`${value}-01T00:00:00`).toLocaleDateString("en-GB", { month: "long", year: "numeric" });
 const initials = (name) => String(name || "?").split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase();
 const AVATAR_COLORS = ["#4f46e5", "#0f9f8f", "#d97706", "#7c3aed", "#db2777", "#0891b2", "#65a30d"];
@@ -107,16 +111,27 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   const [carriedVersion, setCarriedVersion] = useState(0);
   // Tasks from meetings before the week / month on screen, still open when it began (part of its work).
   const [periodCarried, setPeriodCarried] = useState([]);
-  const [periodCarriedOpen, setPeriodCarriedOpen] = useState(false);
   const [localTarget, setLocalTarget] = useState(null);
+  // Where "Back" goes from an open note: the Tasks view when the note was opened from a task there.
+  const [backTo, setBackTo] = useState("");
   const [monthlyOpen, setMonthlyOpen] = useState(false);
+  // Two views: every task of the week / month in one list, or the meetings and their notes.
+  const [section, setSection] = useState(() => { try { return localStorage.getItem(SECTION_KEY) === "meetings" ? "meetings" : "tasks"; } catch { return "tasks"; } });
+  const [taskWho, setTaskWho] = useState(canManageContent ? "all" : "mine");
+  const [taskShow, setTaskShow] = useState("open");
+  const [reload, setReload] = useState(0);
+  // "+ New task": add a task straight away, no meeting needed.
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [quick, setQuick] = useState(EMPTY_QUICK);
+  // Meetings a new task can be added to: last week, this week, and the week or month on screen.
+  const [quickMeetings, setQuickMeetings] = useState(null);
   const target = openTarget || localTarget;
   // The note as last loaded from the server; a live refresh only replaces the open note when the
   // user has not started editing it.
   const baselineRef = useRef("");
   const openNote = (note) => {
     baselineRef.current = note ? JSON.stringify(note) : "";
-    setSelected(note);
+    setSelected(note); setBackTo("");
     setOpenMembers(new Set()); setOpenGroups(new Set()); setTaskPanels({}); setHighlightTask("");
   };
   const toggleTaskPanel = (taskId, panel) => setTaskPanels((panels) => ({ ...panels, [taskId]: panels[taskId] === panel ? "" : panel }));
@@ -162,7 +177,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
       });
     }).finally(() => { if (active) setNotesLoading(false); });
     return () => { active = false; };
-  }, [request, canManageContent, onAccessChange, notesOffset, refreshKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [request, canManageContent, onAccessChange, notesOffset, refreshKey, reload]); // eslint-disable-line react-hooks/exhaustive-deps
   const refreshAccessState = async () => {
     const result = await request();
     if (!result.ok) { setError(result.error || "Could not refresh meeting access"); return; }
@@ -223,6 +238,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     const note = notes.find((item) => item.id === target.note);
     if (!note) { setError("That task is no longer in Meeting Notes, or it belongs to another project."); done(); return; }
     openNote(note);
+    setSection("meetings");
     setTab("tasks");
     const task = (note.tasks || []).find((item) => item.id === target.task);
     if (task) {
@@ -269,6 +285,71 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     setNotice(status === "Completed" ? `"${task.title}" is completed.` : `"${task.title}" is now ${status}.`);
   };
   const openOriginal = (task) => setLocalTarget({ note: task.origin.noteId, month: task.origin.date.slice(0, 7), task: task.id });
+  const showSection = (next) => {
+    setSection(next); setNotice(""); setError("");
+    if (next === "tasks") openNote(null);
+    try { localStorage.setItem(SECTION_KEY, next); } catch {}
+  };
+  // Opens a task in its meeting (or in the list of tasks outside meetings), ready to edit, comment or attach.
+  const openTask = ({ task, noteId, date }) => {
+    const note = notes.find((item) => item.id === noteId);
+    if (!note) { setLocalTarget({ note: noteId, month: date.slice(0, 7), task: task.id }); return; }
+    setSection("meetings");
+    openNote(note);
+    setTab("tasks");
+    setOpenGroups(new Set([task.assigneeId || "unassigned"]));
+    setHighlightTask(task.id); setBackTo("tasks");
+    setTimeout(() => document.getElementById("mn-task-" + task.id)?.scrollIntoView({ behavior: "smooth", block: "center" }), 150);
+  };
+  const openQuick = async () => {
+    setQuick({ ...EMPTY_QUICK, assigneeId: canManageContent ? "" : me?.id || "" }); setQuickOpen(true); setError("");
+    setQuickMeetings(null);
+    const thisMonday = mondayOf();
+    const from = [addDays(thisMonday, -7), periodStart].sort()[0], to = [addDays(thisMonday, 6), periodEnd].sort()[1];
+    try {
+      const response = await fetch(`/api/meeting-notes?from=${from}&to=${to}&offset=0&limit=50&project=${encodeURIComponent(projectId)}`, { headers: { "x-key": keyValue } });
+      const result = response.ok ? await response.json() : { notes: [] };
+      setQuickMeetings((result.notes || []).filter((note) => note.kind !== "task-list").sort((a, b) => b.date.localeCompare(a.date)));
+    } catch { setQuickMeetings([]); }
+  };
+  // The meetings for the picker, grouped by week (newest first).
+  const quickWeeks = (() => {
+    const weeks = new Map();
+    (quickMeetings || []).forEach((note) => { const monday = mondayOf(note.date); weeks.set(monday, [...(weeks.get(monday) || []), note]); });
+    return [...weeks.entries()];
+  })();
+  const addQuickTask = async (event) => {
+    event.preventDefault();
+    if (!quick.title.trim()) return;
+    setBusy(true); setError(""); setNotice("");
+    const result = await request({
+      action: "quick-task", date: ymd(new Date()), title: quick.title.trim(), description: quick.description.trim(), priority: quick.priority,
+      dueDate: quick.dueDate ? new Date(`${quick.dueDate}T23:59:00`).toISOString() : "",
+      ...(canManageContent ? { assigneeId: quick.assigneeId || "" } : {}),
+      ...(quick.noteId ? { noteId: quick.noteId } : {}),
+    });
+    setBusy(false);
+    if (!result.ok) { setError(result.error || "Could not add the task"); return; }
+    setQuickOpen(false);
+    // Show the week or month the task was added to.
+    const addedOn = result.note?.date || ymd(new Date());
+    if (period === "week" && weekStart !== mondayOf(addedOn)) changeWeek(mondayOf(addedOn));
+    else if (period === "month" && month !== addedOn.slice(0, 7)) changeMonth(addedOn.slice(0, 7));
+    showSection("tasks"); setTaskShow("open");
+    if (canManageContent && quick.assigneeId !== me?.id) setTaskWho("all");
+    setReload((value) => value + 1); setCarriedVersion((value) => value + 1);
+    const who = memberOf(result.task?.assigneeId)?.name;
+    const inMeeting = result.note?.kind !== "task-list" ? ` to ${result.note?.title}` : "";
+    setNotice(`Task added${inMeeting}${who && result.task.assigneeId !== me?.id ? ` for ${who}` : ""}.`);
+  };
+  const setRowStatus = async (row, status) => {
+    setBusy(true); setError("");
+    const result = await request({ action: "task-status", noteId: row.noteId, taskId: row.task.id, status });
+    setBusy(false);
+    if (!result.ok) { setError(result.error || "Could not update the task"); return; }
+    setNotes((items) => items.map((item) => item.id === result.note.id ? result.note : item));
+    setCarriedVersion((version) => version + 1);
+  };
 
   const save = async () => {
     if (!selected) return;
@@ -520,18 +601,10 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
 
   const periodEndAt = `${periodEnd}T23:59:59.999`;
   const doneInPeriod = (task) => task.status === "Completed" && (!task.completedAt || new Date(task.completedAt).getTime() <= new Date(periodEndAt).getTime());
-  const allTasks = [...notes.flatMap((note) => note.tasks || []), ...periodCarried];
-  const carriedOpen = periodCarried.filter((task) => !doneInPeriod(task));
-  const stats = {
-    notes: notesTotal || notes.length,
-    tasks: allTasks.length,
-    carried: periodCarried.length,
-    done: allTasks.filter(doneInPeriod).length,
-    open: allTasks.filter((task) => !doneInPeriod(task)).length,
-    overdue: allTasks.filter((task) => !doneInPeriod(task) && isOverdue(task)).length,
-  };
   const q = search.trim().toLowerCase();
-  const visibleNotes = q ? notes.filter((note) => `${note.title} ${note.summary || ""} ${note.createdByName || ""} ${(note.tasks || []).map((task) => task.title).join(" ")}`.toLowerCase().includes(q)) : notes;
+  const meetingNotes = notes.filter((note) => note.kind !== "task-list");
+  const isTaskList = selected?.kind === "task-list";
+  const visibleNotes = q ? meetingNotes.filter((note) => `${note.title} ${note.summary || ""} ${note.createdByName || ""} ${(note.tasks || []).map((task) => task.title).join(" ")}`.toLowerCase().includes(q)) : meetingNotes;
   const selectedTasks = selected?.tasks || [];
   const selectedDone = selectedTasks.filter((task) => task.status === "Completed").length;
   const memberOf = (id) => members.find((item) => item.id === id);
@@ -554,15 +627,43 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   const thisWeek = mondayOf();
   const periodTitle = period === "week" ? weekTitle(weekStart) : monthTitle(month);
 
+  // Every task of the week / month: from its meetings, added outside meetings, and still open from before.
+  const taskRows = (() => {
+    const rows = [], seen = new Set();
+    notes.forEach((note) => (note.tasks || []).forEach((task) => {
+      seen.add(note.id + task.id);
+      rows.push({ key: note.id + task.id, task, noteId: note.id, source: note.kind === "task-list" ? "" : note.title, date: note.date, earlier: false });
+    }));
+    periodCarried.forEach((task) => {
+      if (seen.has(task.origin.noteId + task.id)) return;
+      rows.push({ key: task.origin.noteId + task.id, task, noteId: task.origin.noteId, source: task.origin.title === TASK_LIST_TITLE ? "" : task.origin.title, date: task.origin.date, earlier: true });
+    });
+    return rows;
+  })();
+  const isMine = (task) => assignedToMe(task) || taggedMe(task);
+  const whoRows = taskRows.filter((row) => taskWho === "all" || isMine(row.task));
+  const taskCounts = {
+    open: whoRows.filter((row) => !doneInPeriod(row.task)).length,
+    done: whoRows.filter((row) => doneInPeriod(row.task)).length,
+    overdue: whoRows.filter((row) => !doneInPeriod(row.task) && isOverdue(row.task)).length,
+  };
+  const PRIORITY_RANK = { High: 0, Medium: 1, Low: 2 };
+  const shownRows = whoRows
+    .filter((row) => taskShow === "all" || (taskShow === "done" ? doneInPeriod(row.task) : !doneInPeriod(row.task)))
+    .filter((row) => !q || `${row.task.title} ${row.task.description || ""} ${row.source} ${memberOf(row.task.assigneeId)?.name || ""}`.toLowerCase().includes(q))
+    .sort((a, b) => (isOverdue(b.task) - isOverdue(a.task))
+      || ((a.task.dueDate || "9999") > (b.task.dueDate || "9999") ? 1 : (a.task.dueDate || "9999") < (b.task.dueDate || "9999") ? -1 : 0)
+      || (PRIORITY_RANK[a.task.priority] ?? 1) - (PRIORITY_RANK[b.task.priority] ?? 1));
+  const activeTeam = members.filter((member) => member.role !== "Client" && member.status === "active");
+
   return <section className="mn">
-    <header className="mn-hero">
-      <div className="mn-hero-text">
-        <span className="mn-eyebrow">MEETING NOTES</span>
-        <h2>Decisions & action items</h2>
-        <p>Every meeting's key points, member updates and assigned tasks — in one place.</p>
+    <header className="mn-top">
+      <div className="seg mn-views" role="tablist" aria-label="Meeting Notes view">
+        <button type="button" role="tab" aria-selected={section === "tasks"} className={section === "tasks" ? "on" : ""} onClick={() => showSection("tasks")}>Tasks</button>
+        <button type="button" role="tab" aria-selected={section === "meetings"} className={section === "meetings" ? "on" : ""} onClick={() => showSection("meetings")}>Meetings</button>
       </div>
       <div className="mn-period">
-        <div className="seg mn-period-switch" role="group" aria-label="Show notes by">
+        <div className="seg mn-period-switch" role="group" aria-label="Show by">
           <button type="button" className={period === "week" ? "on" : ""} aria-pressed={period === "week"} onClick={() => changePeriod("week")}>Week</button>
           <button type="button" className={period === "month" ? "on" : ""} aria-pressed={period === "month"} onClick={() => changePeriod("month")}>Month</button>
         </div>
@@ -570,70 +671,107 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
           <button type="button" aria-label="Previous week" onClick={() => shiftWeek(-7)}>‹</button>
           <label><b>{weekTitle(weekStart)}</b><input type="date" value={weekStart} onChange={(event) => event.target.value && changeWeek(mondayOf(event.target.value))} aria-label="Pick a day in the week" /></label>
           <button type="button" aria-label="Next week" onClick={() => shiftWeek(7)}>›</button>
-          <button type="button" className="mn-today" disabled={weekStart === thisWeek} onClick={() => changeWeek(thisWeek)}>This week</button>
+          {weekStart !== thisWeek && <button type="button" className="mn-today" onClick={() => changeWeek(thisWeek)}>Today</button>}
         </div> : <div className="mn-month" role="group" aria-label="Choose month">
           <button type="button" aria-label="Previous month" onClick={() => changeMonth(shiftMonth(month, -1))}>‹</button>
           <label><b>{monthTitle(month)}</b><input type="month" value={month} onChange={(event) => event.target.value && changeMonth(event.target.value)} aria-label="Pick a month" /></label>
           <button type="button" aria-label="Next month" onClick={() => changeMonth(shiftMonth(month, 1))}>›</button>
-          <button type="button" className="mn-today" disabled={month === currentMonth()} onClick={() => changeMonth(currentMonth())}>This month</button>
+          {month !== currentMonth() && <button type="button" className="mn-today" onClick={() => changeMonth(currentMonth())}>Today</button>}
         </div>}
       </div>
-      <div className="mn-stats">
-        <div><b>{stats.notes}</b><span>Notes</span></div>
-        <div><b>{stats.tasks}</b><span>Action items</span>{!!stats.carried && <small>incl. {stats.carried} from earlier meetings</small>}</div>
-        <div className="ok"><b>{stats.done}</b><span>Completed</span></div>
-        <div className="info"><b>{stats.open}</b><span>Open</span></div>
-        <div className={stats.overdue ? "bad" : ""}><b>{stats.overdue}</b><span>Overdue</span></div>
-      </div>
+      <button type="button" className="btn mn-new" onClick={openQuick}>+ New task</button>
     </header>
 
     <div className="mn-bar">
       <div className="mn-search">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
-        <input type="search" placeholder="Search notes, tasks or people…" value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Search meeting notes" />
+        <input type="search" placeholder="Search…" value={search} onChange={(event) => setSearch(event.target.value)} aria-label={section === "tasks" ? "Search tasks" : "Search meeting notes"} />
       </div>
-      <button type="button" className={"btn alt" + (reportOpen ? " on" : "")} aria-expanded={reportOpen} onClick={() => setReportOpen((open) => !open)}>
-        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3" /></svg>
-        Export report
-      </button>
-      <button type="button" className={"btn alt" + (monthlyOpen ? " on" : "")} aria-expanded={monthlyOpen} onClick={() => setMonthlyOpen((value) => !value)}>Monthly report</button>
+      <button type="button" className={"btn alt" + (reportOpen ? " on" : "")} aria-expanded={reportOpen} onClick={() => setReportOpen((open) => !open)}>Reports</button>
     </div>
-    {monthlyOpen && <MonthlyTaskReport projectId={projectId} keyValue={keyValue} month={month} refreshKey={`${refreshKey}-${carriedVersion}-${notes.length}`} title={`Task report · ${monthTitle(month)}`} />}
     {reportOpen && <div className="meeting-report-toolbar mn-report">
-      <div><b>Team meeting report</b><span>Download assigned work by team member for a week or a month (opens in Excel).</span></div>
       <label>Period<select value={reportPeriod} onChange={(event) => setReportPeriod(event.target.value)}><option value="month">Month ({monthTitle(month)})</option><option value="week">Week</option></select></label>
       {reportPeriod === "week" && <label>Week of<input type="date" value={reportWeek} onChange={(event) => setReportWeek(event.target.value)} /></label>}
-      <label>Team member<select value={reportMember} onChange={(event) => setReportMember(event.target.value)}><option value="">All members</option>{members.filter((member) => member.status === "active" && member.role !== "Client").map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>
-      <button type="button" className="btn" onClick={exportReport}>Download CSV</button>
+      <label>Team member<select value={reportMember} onChange={(event) => setReportMember(event.target.value)}><option value="">Everyone</option>{activeTeam.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>
+      <button type="button" className="btn" onClick={exportReport}>Download Excel (CSV)</button>
+      <button type="button" className={"btn alt" + (monthlyOpen ? " on" : "")} aria-expanded={monthlyOpen} onClick={() => setMonthlyOpen((value) => !value)}>{monthlyOpen ? "Hide monthly report" : "Monthly report"}</button>
     </div>}
+    {reportOpen && monthlyOpen && <MonthlyTaskReport projectId={projectId} keyValue={keyValue} month={month} refreshKey={`${refreshKey}-${carriedVersion}-${notes.length}`} title={`Task report · ${monthTitle(month)}`} />}
 
     {error && <div className="meeting-alert" role="alert">{error}</div>}
     {notice && <div className="meeting-success" role="status">{notice}</div>}
-    {!editAccess && <div className="meeting-access-banner">
-      <div><b>View-only meeting access</b><span>You see your own tasks and the ones you are tagged on. Add your own tasks, and edit, comment on, tag teammates on and attach files to tasks assigned to you, without approval; your admins are notified of updates. Editing your member card needs admin approval for one hour.</span></div>
-      <button type="button" className="btn" disabled={busy || !!myAccessRequest} onClick={requestEditAccess}>{busy ? "Sending…" : myAccessRequest ? "Request pending" : "Request 1-hour edit access"}</button>
-    </div>}
-    {editAccess && editAccessExpiresAt && <div className="meeting-access-banner active"><div><b>Temporary edit access is active</b><span>Expires {new Date(editAccessExpiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}. After expiry, you can still update statuses of your assigned tasks.</span></div></div>}
-    {canDelete && !!pendingAccessRequests.length && <section className="meeting-access-requests"><h3>Temporary edit requests</h3>{pendingAccessRequests.map((item) => <article key={item.id}><div><b>{item.memberName}</b><span>Requested {new Date(item.requestedAt).toLocaleString()}</span></div><div><button type="button" className="btn" disabled={busy} onClick={() => reviewEditAccess(item.id, "approve")}>Approve for 1 hour</button><button type="button" className="btn alt" disabled={busy} onClick={() => reviewEditAccess(item.id, "deny")}>Deny</button></div></article>)}</section>}
+    {canDelete && !!pendingAccessRequests.length && <section className="meeting-access-requests"><h3>Edit requests</h3>{pendingAccessRequests.map((item) => <article key={item.id}><div><b>{item.memberName}</b><span>{new Date(item.requestedAt).toLocaleString()}</span></div><div><button type="button" className="btn" disabled={busy} onClick={() => reviewEditAccess(item.id, "approve")}>Approve 1 hour</button><button type="button" className="btn alt" disabled={busy} onClick={() => reviewEditAccess(item.id, "deny")}>Deny</button></div></article>)}</section>}
 
-    <div className={"mn-layout" + (selected ? " has-selection" : "")}>
-      <div className="mn-list">
-        {!!periodCarried.length && <section className={"mn-carried-in" + (periodCarriedOpen ? " open" : "")}>
-          <button type="button" className="mn-carried-in-head" aria-expanded={periodCarriedOpen} onClick={() => setPeriodCarriedOpen((open) => !open)}>
-            <span><b>From earlier meetings</b><small>{carriedOpen.length} open · {periodCarried.length - carriedOpen.length} completed {period === "week" ? "this week" : "this month"}</small></span>
-            <span className="mn-chevron"><Icon d={CHEVRON} /></span>
+    {quickOpen && <div className="ov" onClick={() => !busy && setQuickOpen(false)}>
+      <form className="modal project-modal mn-quick" onClick={(event) => event.stopPropagation()} onSubmit={addQuickTask} aria-label="New task">
+        <h2>New task</h2>
+        <label>Task<input autoFocus required maxLength="300" value={quick.title} onChange={(event) => setQuick({ ...quick, title: event.target.value })} placeholder="What needs to be done?" /></label>
+        {canManageContent && <label>For<select value={quick.assigneeId || ""} onChange={(event) => setQuick({ ...quick, assigneeId: event.target.value })}>
+          <option value="">Unassigned</option>
+          {activeTeam.map((member) => <option key={member.id} value={member.id}>{member.id === me?.id ? `${member.name} (me)` : member.name}</option>)}
+        </select></label>}
+        <label>Meeting<select value={quick.noteId} disabled={!quickMeetings} onChange={(event) => setQuick({ ...quick, noteId: event.target.value })}>
+          <option value="">{quickMeetings ? "No meeting · this week" : "Loading meetings…"}</option>
+          {quickWeeks.map(([monday, list]) => <optgroup key={monday} label={monday === mondayOf() ? `This week · ${weekTitle(monday)}` : weekTitle(monday)}>
+            {list.map((note) => <option key={note.id} value={note.id}>{new Date(`${note.date}T12:00:00`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })} · {note.title}</option>)}
+          </optgroup>)}
+        </select><small className="mn-quick-hint">{quick.noteId ? `Counts in the week of ${weekTitle(mondayOf((quickMeetings || []).find((note) => note.id === quick.noteId)?.date))}` : "Pick a meeting to add it to that meeting's week."}</small></label>
+        <div className="mn-quick-row">
+          <label>Due date<input type="date" value={quick.dueDate} onChange={(event) => setQuick({ ...quick, dueDate: event.target.value })} /></label>
+          <label>Priority<select value={quick.priority} onChange={(event) => setQuick({ ...quick, priority: event.target.value })}><option>High</option><option>Medium</option><option>Low</option></select></label>
+        </div>
+        <label>Details <small>(optional)</small><textarea rows="3" maxLength="2000" value={quick.description} onChange={(event) => setQuick({ ...quick, description: event.target.value })} /></label>
+        <div className="acts end"><button type="button" className="btn alt" disabled={busy} onClick={() => setQuickOpen(false)}>Cancel</button><button className="btn" disabled={busy || !quick.title.trim()}>{busy ? "Adding…" : "Add task"}</button></div>
+      </form>
+    </div>}
+
+    {section === "tasks" && <section className="mn-tasklist panel">
+      <div className="mn-tasklist-head">
+        <div className="seg" role="group" aria-label="Show">
+          {[["open", "Open", taskCounts.open], ["done", "Done", taskCounts.done], ["all", "All", taskCounts.open + taskCounts.done]].map(([id, label, count]) =>
+            <button type="button" key={id} className={taskShow === id ? "on" : ""} aria-pressed={taskShow === id} onClick={() => setTaskShow(id)}>{label} <small>{count}</small></button>)}
+        </div>
+        {!!taskCounts.overdue && <span className="mn-overdue-chip">{taskCounts.overdue} overdue</span>}
+        {canManageContent && <div className="seg mn-who" role="group" aria-label="Whose tasks">
+          <button type="button" className={taskWho === "mine" ? "on" : ""} aria-pressed={taskWho === "mine"} onClick={() => setTaskWho("mine")}>Mine</button>
+          <button type="button" className={taskWho === "all" ? "on" : ""} aria-pressed={taskWho === "all"} onClick={() => setTaskWho("all")}>Everyone</button>
+        </div>}
+      </div>
+      {notesLoading && !taskRows.length && <div className="mn-skeleton"><span /><span /><span /></div>}
+      {!notesLoading && !shownRows.length && <div className="mn-empty-list">
+        <b>{q ? "Nothing matches" : taskShow === "done" ? "Nothing done yet" : "No tasks"}</b>
+        {!q && taskShow !== "done" && <button type="button" className="btn alt" onClick={openQuick}>+ New task</button>}
+      </div>}
+      {!!shownRows.length && <ul className="mn-rows">{shownRows.map((row) => {
+        const { task } = row, done = doneInPeriod(task), late = !done && isOverdue(task), assignee = memberOf(task.assigneeId);
+        return <li key={row.key} className={"mn-row" + (done ? " done" : "") + (late ? " late" : "")}>
+          {assignedToMe(task)
+            ? <select className={"mn-status st " + String(task.status || "Open").replace(" ", "")} aria-label={`Status of ${task.title}`} disabled={busy} value={task.status || "Open"} onChange={(event) => setRowStatus(row, event.target.value)}><option>Open</option><option>In Progress</option><option>Completed</option></select>
+            : <span className={"pill st " + String(task.status || "Open").replace(" ", "")}>{task.status || "Open"}</span>}
+          <button type="button" className="mn-row-main" onClick={() => openTask(row)} title="Open task">
+            <b>{task.title}</b>
+            <small>
+              {taskWho === "all" && <>{assignee ? assignee.name : "Unassigned"} · </>}
+              {task.dueDate ? <span className={late ? "bad" : ""}>{late ? "Overdue · " : "Due "}{dueLabel(task.dueDate)}</span> : "No due date"}
+              {row.source && <> · {row.source}</>}
+              {row.earlier && <> · from {dateLabel(row.date)}</>}
+            </small>
           </button>
-          {periodCarriedOpen && <ul>{periodCarried.map((task) => <li key={task.origin.noteId + task.id}>
-            <button type="button" onClick={() => openOriginal(task)} title="Open in its meeting">
-              <span className={"mn-carried-in-dot" + (doneInPeriod(task) ? " done" : isOverdue(task) ? " late" : "")} aria-hidden="true" />
-              <span className="mn-carried-in-text"><b>{task.title}</b><small>{memberOf(task.assigneeId)?.name || "Unassigned"} · {task.origin.title} · {dateLabel(task.origin.date)}</small></span>
-              <span className={"pill st " + String(task.status || "Open").replace(" ", "")}>{task.status || "Open"}</span>
-            </button>
-          </li>)}</ul>}
-        </section>}
-        <div className="mn-list-head"><b>{periodTitle}</b><span>{notes.length ? `${notesOffset + 1}–${notesOffset + notes.length} of ${notesTotal}` : "0 notes"}</span></div>
+          {task.priority === "High" && <span className="pill High">High</span>}
+        </li>;
+      })}</ul>}
+    </section>}
+
+    {section === "meetings" && !editAccess && !selected && <div className="mn-viewonly">
+      <span>View only</span>
+      <button type="button" className="ic" disabled={busy || !!myAccessRequest} onClick={requestEditAccess}>{myAccessRequest ? "Edit request sent" : "Ask for edit access"}</button>
+    </div>}
+
+    {section === "meetings" && <div className={"mn-layout" + (selected ? " has-selection" : "")}>
+      <div className="mn-list">
+        <div className="mn-list-head"><b>{periodTitle}</b><span>{meetingNotes.length} meeting{meetingNotes.length === 1 ? "" : "s"}</span></div>
         {notesLoading && !notes.length && <div className="mn-skeleton"><span /><span /><span /></div>}
-        {!notesLoading && !visibleNotes.length && <div className="mn-empty-list"><b>{q ? "No notes match your search" : (period === "week" ? "No meeting notes this week" : "No meeting notes this month")}</b><span>{q ? "Try another word." : "Notes saved from a meeting appear here."}</span></div>}
+        {!notesLoading && !visibleNotes.length && <div className="mn-empty-list"><b>{q ? "Nothing matches" : period === "week" ? "No meetings this week" : "No meetings this month"}</b></div>}
         {visibleNotes.map((note, index) => {
           const tasks = note.tasks || [];
           const done = tasks.filter((task) => task.status === "Completed").length;
@@ -654,45 +792,41 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
 
       {!selected ? <div className="mn-placeholder">
         <span className="mn-placeholder-icon"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8zM14 2v6h6M8 13h8M8 17h5" /></svg></span>
-        <b>Select a meeting note</b>
-        <span>Open a note on the left to see its key points, member updates and action items.</span>
+        <b>Pick a meeting</b>
       </div> : <article className="mn-detail" key={selected.id}>
         <header className="mn-detail-head">
-          <button type="button" className="mn-back" onClick={() => openNote(null)}>‹ All notes</button>
-          <input className="mn-title" disabled={!canManageContent} maxLength="160" value={selected.title} onChange={(event) => setSelected({ ...selected, title: event.target.value })} aria-label="Note title" />
+          <button type="button" className="mn-back" onClick={() => backTo === "tasks" ? showSection("tasks") : openNote(null)}>‹ Back</button>
+          <input className="mn-title" disabled={!canManageContent || isTaskList} maxLength="160" value={selected.title} onChange={(event) => setSelected({ ...selected, title: event.target.value })} aria-label="Note title" />
           <div className="mn-detail-meta">
             <span>📅 {dateLabel(selected.date)}</span>
             {selected.createdByName && <span className="mn-by"><i style={{ "--av": avatarColor(selected.createdBy || selected.createdByName) }}>{initials(selected.createdByName)}</i>{selected.createdByName}</span>}
             {selectedTasks.length > 0 && <span className="mn-ring" style={{ "--pct": `${Math.round((selectedDone / selectedTasks.length) * 100)}%` }}><i />{selectedDone}/{selectedTasks.length} done</span>}
-            {canDelete && <button type="button" className="ic dl" disabled={busy} onClick={deleteNote}>Delete note</button>}
+            {canDelete && !isTaskList && <button type="button" className="ic dl" disabled={busy} onClick={deleteNote}>Delete</button>}
           </div>
-          <nav className="mn-tabs" role="tablist">
-            {[["overview", "Overview"], ["tasks", `Action items${selectedTasks.length ? ` · ${selectedTasks.length}` : ""}${carriedPending.length ? ` + ${carriedPending.length} carried` : ""}`], ["transcript", `Transcript${recordingUrls.length ? " & audio" : ""}`]].map(([id, label]) =>
+          {!isTaskList && <nav className="mn-tabs" role="tablist">
+            {[["overview", "Notes"], ["tasks", `Tasks${selectedTasks.length ? ` · ${selectedTasks.length}` : ""}`], ["transcript", recordingUrls.length ? "Recording" : "Transcript"]].map(([id, label]) =>
               <button type="button" role="tab" key={id} aria-selected={tab === id} className={tab === id ? "on" : ""} onClick={() => setTab(id)}>{label}</button>)}
-          </nav>
+          </nav>}
         </header>
 
-        {canManageContent && <form className="mn-add-task" ref={taskFormRef} onSubmit={addTask} aria-label="Assign a task">
-          <b className="mn-add-task-label">Assign a task</b>
-          <input required maxLength="300" placeholder="What needs to be done…" value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} />
+        {tab === "tasks" && canManageContent && <form className="mn-add-task" ref={taskFormRef} onSubmit={addTask} aria-label="Add a task">
+          <input required maxLength="300" placeholder="Add a task…" value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} />
           <select aria-label="Assignee" value={taskAssignee} onChange={(event) => setTaskAssignee(event.target.value)}><option value="">Unassigned</option>{members.filter((member) => member.role !== "Client" && member.status === "active").map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select>
           <select aria-label="Task priority" value={taskPriority} onChange={(event) => setTaskPriority(event.target.value)}><option>High</option><option>Medium</option><option>Low</option></select>
           <input aria-label="Deadline" type="datetime-local" value={taskDeadline} onChange={(event) => setTaskDeadline(event.target.value)} />
-          <button className="btn" disabled={busy}>{busy ? "Saving…" : "Assign task"}</button>
+          <button className="btn" disabled={busy}>{busy ? "Saving…" : "Add"}</button>
         </form>}
-        {!canManageContent && <form className="mn-add-task own" onSubmit={addOwnTask} aria-label="Add my task">
-          <b className="mn-add-task-label">Add my task <small>You can edit it any time. Your admins are notified when you add or update a task.</small></b>
-          <input required maxLength="300" placeholder="What will you work on…" value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} />
-          <textarea className="mn-add-desc" rows="2" maxLength="2000" placeholder="Description (optional): details, links, what done looks like…" value={taskDescription} onChange={(event) => setTaskDescription(event.target.value)} aria-label="Task description" />
+        {tab === "tasks" && !canManageContent && <form className="mn-add-task own" onSubmit={addOwnTask} aria-label="Add my task">
+          <input required maxLength="300" placeholder="Add a task for yourself…" value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} />
           <select aria-label="Task priority" value={taskPriority} onChange={(event) => setTaskPriority(event.target.value)}><option>High</option><option>Medium</option><option>Low</option></select>
           <input aria-label="Deadline" type="datetime-local" value={taskDeadline} onChange={(event) => setTaskDeadline(event.target.value)} />
-          <button className="btn" disabled={busy}>{busy ? "Saving…" : "Add task"}</button>
+          <button className="btn" disabled={busy}>{busy ? "Saving…" : "Add"}</button>
         </form>}
 
-        {!!carriedPending.length && (tab === "overview" || tab === "tasks") && <div className="mn-carry-alert" role="status">
-          <b>⚠ Not completed from previous meetings — ask for an update</b>
+        {!isTaskList && !!carriedPending.length && tab === "overview" && <div className="mn-carry-alert" role="status">
+          <b>Still open from earlier meetings</b>
           <span>{carriedByMember.map(({ memberId, tasks }) => `${memberOf(memberId)?.name || "Former member"} (${tasks.length})`).join(" · ")}</span>
-          {tab === "overview" && <button type="button" className="ic" onClick={() => setTab("tasks")}>See the tasks</button>}
+          <button type="button" className="ic" onClick={() => setTab("tasks")}>See tasks</button>
         </div>}
 
         {tab === "overview" && <div className="mn-pane">
@@ -727,7 +861,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
                   {unassignedNextTasks(card).length
                     ? <button type="button" className="btn alt" disabled={busy} onClick={() => assignNextTasks(card)}>Assign {unassignedNextTasks(card).length === 1 ? "this next task" : `these ${unassignedNextTasks(card).length} next tasks`} to {card.name}</button>
                     : <small>{(card.tasks || []).some((line) => String(line).trim()) ? `Next tasks are assigned to ${card.name}.` : `Add next tasks above to assign them to ${card.name}.`}</small>}
-                  <button type="button" className="ic" onClick={() => { setTaskAssignee(card.memberId); taskFormRef.current?.querySelector("input")?.focus(); taskFormRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }); }}>Assign another task</button>
+                  <button type="button" className="ic" onClick={() => { setTaskAssignee(card.memberId); setTab("tasks"); setTimeout(() => { taskFormRef.current?.querySelector("input")?.focus(); taskFormRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }); }, 50); }}>Add a task</button>
                 </div>}
                 </div>}
               </article>;
@@ -738,13 +872,11 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
 
         {tab === "tasks" && <div className="mn-pane">
           {!!carried.length && <section className="mn-carried">
-            <h3>Previously assigned <small>{carriedPending.length} not completed{carried.length > carriedPending.length ? ` · ${carried.length - carriedPending.length} completed since` : ""}</small></h3>
-            <p className="mn-carried-hint">Tasks from earlier meetings that were not completed by this meeting. They appear in every meeting until they are completed.</p>
+            <h3>From earlier meetings <small>{carriedPending.length} not completed{carried.length > carriedPending.length ? ` · ${carried.length - carriedPending.length} completed since` : ""}</small></h3>
             {carried.map((task) => <article id={"mn-task-" + task.id} className={"mn-task carried st-" + String(task.status || "Open").replace(" ", "") + (isOverdue(task) ? " overdue" : "")} key={task.origin.noteId + task.id}>
               <div className="mn-task-top">
                 <p className="mn-task-title">{task.title}</p>
-                <span className="mn-carried-tag">Previously assigned</span>
-                <span className={"pill " + (task.priority || "Medium")}>{task.priority || "Medium"}</span>
+                                <span className={"pill " + (task.priority || "Medium")}>{task.priority || "Medium"}</span>
               </div>
               <div className="mn-task-meta">
                 {task.assigneeId === me?.id
@@ -759,7 +891,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
               </div>
             </article>)}
           </section>}
-          {!taskGroups.length && <div className="mn-empty-list"><b>No action items yet</b><span>{canManageContent ? "Add the first one above." : "Tasks assigned in this meeting will appear here."}</span></div>}
+          {!taskGroups.length && <div className="mn-empty-list"><b>No tasks yet</b></div>}
           {taskGroups.length > 1 && <div className="mn-group-tools"><button type="button" className="mn-expand-all" onClick={() => setOpenGroups(openGroups.size === taskGroups.length ? new Set() : new Set(taskGroups.map((group) => group.id)))}>{openGroups.size === taskGroups.length ? "Collapse all" : "Expand all"}</button></div>}
           {taskGroups.map((group) => {
             const open = openGroups.has(group.id) || taskGroups.length === 1;
@@ -857,6 +989,6 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
           <button className="btn" disabled={busy || JSON.stringify(selected) === baselineRef.current} onClick={save}>{busy ? "Saving…" : "Save changes"}</button>
         </footer>}
       </article>}
-    </div>
+    </div>}
   </section>;
 }

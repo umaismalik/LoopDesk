@@ -238,3 +238,44 @@ button,a,select,summary,label,[role=tab],input[type=checkbox],input[type=radio]{
 .mn-carried-in-dot.late{background:var(--bad)}
 .mn-carried-in li .pill{flex:none}
 @media (pointer:coarse){.mn-carried-in-head,.mn-carried-in li button{min-height:44px}}
+.bell-push-test{display:block;margin-top:6px;font-size:12px;font-weight:600;line-height:1.4}
+.bell-push-test.ok{color:var(--ok-ink)}
+.bell-push-test.bad{color:var(--bad-ink)}
+
+/* Meeting Notes, simple layout: Tasks / Meetings switch, one "+ New task" button, one task list */
+.mn-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.mn-top .mn-period{flex:1;justify-content:flex-start}
+.mn-views button{min-width:92px}
+.mn-new{margin-left:auto;white-space:nowrap}
+.mn-tasklist{display:grid;gap:12px;padding:14px}
+.mn-tasklist-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.mn-tasklist-head .seg small{font-size:11px;font-weight:700;color:var(--mut);margin-left:2px}
+.mn-tasklist-head .mn-who{margin-left:auto}
+.mn-overdue-chip{font-size:12px;font-weight:700;color:var(--bad-ink,#b42318);background:#fef3f2;border:1px solid #fecdca;border-radius:999px;padding:3px 10px}
+.mn-rows{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.mn-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--card);min-width:0}
+.mn-row:hover{border-color:var(--line-2)}
+.mn-row.late{border-left:3px solid var(--bad)}
+.mn-row>.pill,.mn-row>.mn-status{flex:none}
+.mn-row-main{flex:1;min-width:0;display:grid;gap:2px;border:0;background:none;padding:2px 0;font:inherit;text-align:left;cursor:pointer;color:inherit}
+.mn-row-main b{font-size:14px;font-weight:600;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mn-row.done .mn-row-main b{color:var(--mut);text-decoration:line-through}
+.mn-row-main small{font-size:12px;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mn-row-main small .bad{color:var(--bad);font-weight:600}
+.mn-tasklist .mn-empty-list .btn{margin-top:6px}
+.mn-viewonly{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--mut)}
+.mn-quick{gap:12px}
+.mn-quick label small{color:var(--mut);font-weight:400}
+.mn-quick-row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.mn-quick-hint{display:block;margin-top:4px;font-size:12px;font-weight:400;color:var(--mut)}
+.mn-quick select:disabled{opacity:.7}
+@media (pointer:coarse){.mn-row{min-height:52px}}
+@media (max-width:640px){
+  .mn-new{order:-1;width:100%;margin-left:0}
+  .mn-views{width:100%}.mn-views button{flex:1}
+  .mn-tasklist{padding:10px}
+  .mn-tasklist-head .mn-who{margin-left:0}
+  .mn-row{flex-wrap:wrap}
+  .mn-row-main{order:-1;flex-basis:100%}
+  .mn-quick-row{grid-template-columns:1fr}
+}

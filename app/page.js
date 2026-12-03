@@ -249,13 +249,45 @@ const PUSH_TEXT = {
   "ios-install": ["Alerts on iPhone", "Tap Share → Add to Home Screen, open LoopDesk from the Home Screen, then turn alerts on here."],
   unsupported: ["Alerts not available", "This browser cannot show notifications. Use Chrome, Edge, Firefox or Safari."],
 };
+// Light / dark switch: remembered on this device; until chosen, the device setting decides.
+function ThemeToggle() {
+  const [theme, setTheme] = useState("light");
+  useEffect(() => { setTheme(document.documentElement.dataset.theme === "dark" ? "dark" : "light"); }, []);
+  const dark = theme === "dark";
+  const toggle = () => {
+    const next = dark ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem("rw-theme", next); } catch {}
+    setTheme(next);
+  };
+  return <button type="button" className="theme-toggle" onClick={toggle} aria-pressed={dark} aria-label="Dark theme">
+    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{dark ? <path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z" /> : <><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></>}</svg>
+    <span>Dark mode</span><i>{dark ? "On" : "Off"}</i>
+  </button>;
+}
 function PushToggle({ push }) {
+  const [test, setTest] = useState({ busy: false, text: "", ok: true });
   if (!push?.available) return null;
   const [title, text] = PUSH_TEXT[push.status] || PUSH_TEXT.unsupported;
+  // Sends a notification to this account's devices and says what happened.
+  const sendTest = async () => {
+    setTest({ busy: true, text: "", ok: true });
+    const r = await push.onTest();
+    if (!r?.ok) { setTest({ busy: false, text: r?.error || "Could not send a test", ok: false }); return; }
+    const problems = (r.errors || []).join(" · ");
+    setTest({
+      busy: false, ok: !!r.sent && !problems,
+      text: r.sent
+        ? `Sent to ${r.sent} of ${r.devices} device${r.devices === 1 ? "" : "s"}. It should pop up in a few seconds.${problems ? " Problem: " + problems : ""}`
+        : problems || "No device of yours has alerts turned on yet.",
+    });
+  };
   return <div className={"bell-push " + push.status}>
-    <div><b>{title}</b><span>{text}</span></div>
+    <div><b>{title}</b><span>{text}</span>
+      {test.text && <span className={"bell-push-test " + (test.ok ? "ok" : "bad")} role="status">{test.text}</span>}
+    </div>
     {push.status === "off" && <button type="button" className="btn" disabled={push.busy} onClick={push.onEnable}>{push.busy ? "Turning on…" : "Turn on"}</button>}
-    {push.status === "on" && <em>On</em>}
+    {push.status === "on" && <button type="button" className="btn alt" disabled={test.busy} onClick={sendTest}>{test.busy ? "Sending…" : "Send a test"}</button>}
   </div>;
 }
 function NotificationBell({ requests, isAdmin, meId, notice, onReview, push }) {
@@ -1739,6 +1771,7 @@ export default function Page() {
           }
           setView(k);
         }}>{l}{k === "platform" ? null : k === "chat" ? chatUnread > 0 && <em className="nav-unread">{chatUnread > 9 ? "9+" : chatUnread}</em> : k !== "meeting-notes" && <em>{k === "files" ? fileTotal : k === "activity" ? auditTotal : k === "team" ? members.length : k === "meetings" ? meetingTotal : k === "all" ? (ticketTypeTotals ? ticketTotal : tickets.length) : ticketTypeTotals && (k === "issue" || k === "feature") ? ticketTypeTotals[k] : tickets.filter((t) => k === "portal" || t.type === k).length}</em>}</button>))}
+        <ThemeToggle />
         <button className={"nav ghost " + (view === "account" ? "on" : "")} onClick={() => { setAmsg(""); setView("account"); }}>My account</button>
         <button className="nav ghost" onClick={async () => { await stopPush(); await api("logout", {}, key); clearSession(); location.reload(); }}>Sign out</button>
       </aside>
@@ -1758,7 +1791,7 @@ export default function Page() {
               {view !== "feature" && <button className="btn" onClick={() => setModal(blank("issue"))}>+ New Issue</button>}
             </div>}
             <span className="live-dot" title="Live: changes from your team appear automatically">Live</span>
-            {!client && <NotificationBell requests={meetingEditRequests.filter((item) => item.projectId === projectId)} isAdmin={!!admin} meId={me.id} notice={dashboardNotice} onReview={reviewMeetingEditRequest} push={{ available: !!pushKey, status: pushStatus, busy: pushBusy, onEnable: turnOnPush }} />}
+            {!client && <NotificationBell requests={meetingEditRequests.filter((item) => item.projectId === projectId)} isAdmin={!!admin} meId={me.id} notice={dashboardNotice} onReview={reviewMeetingEditRequest} push={{ available: !!pushKey, status: pushStatus, busy: pushBusy, onEnable: turnOnPush, onTest: () => api("push-test", {}, key, projectId) }} />}
           </div>
         </header>}
 

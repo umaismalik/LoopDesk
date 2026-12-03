@@ -210,6 +210,19 @@ const visibleNote = (note, member) => limitedToOwnTickets(member) ? {
   tasks: (note.tasks || []).filter((task) => taskVisibleTo(task, member)),
   participantSummaries: (note.participantSummaries || []).filter((card) => card.memberId === member.id),
 } : note;
+// Tasks added without a meeting are kept on one list per project per week, dated the week's Monday.
+// `date` is the member's own local day (YYYY-MM-DD).
+const TASK_LIST_TITLE = "Tasks outside meetings";
+const taskListMonday = (date) => {
+  const value = String(date || "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return "";
+  const day = new Date(`${value}T00:00:00Z`);
+  if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== value) return "";
+  day.setUTCDate(day.getUTCDate() - ((day.getUTCDay() + 6) % 7));
+  return day.toISOString().slice(0, 10);
+};
+// "in the meeting X" for emails, or nothing for the list of tasks outside meetings.
+const inNoteHtml = (note) => note.kind === "task-list" ? "" : ` in the meeting <b>${emailHtml(note.title)}</b>`;
 // Opens one task in Meeting Notes (emails use the full address, notifications the path).
 const meetingTaskLink = (site, note, task, projectId) => `${site || ""}/?meeting-task=${encodeURIComponent(task.id)}&note=${encodeURIComponent(note.id)}&month=${encodeURIComponent(String(note.date || "").slice(0, 7))}&project=${encodeURIComponent(projectId || "")}`;
 // What a member changed on a task, in words for the email and notification.
@@ -421,7 +434,7 @@ ${link ? `<a href="${link}" style="display:inline-block;padding:9px 16px;backgro
     }).join("");
     const subject = assignedTasks.length === 1 ? `Task assigned: ${assignedTasks[0].title} (${title})` : `${assignedTasks.length} tasks assigned: ${title}`;
     const result = await send(member.email, subject, `<p style="margin:0 0 6px">Hello ${emailHtml(member.name)},</p>
-<p style="margin:0 0 14px">${assignedTasks.length === 1 ? "A task was" : "These tasks were"} assigned to you in the meeting <b>${emailHtml(title)}</b>${projectName ? ` (${emailHtml(projectName)})` : ""}:</p>
+<p style="margin:0 0 14px">${assignedTasks.length === 1 ? "A task was" : "These tasks were"} assigned to you${note?.kind === "task-list" ? "" : ` in the meeting <b>${emailHtml(title)}</b>`}${projectName ? ` (${emailHtml(projectName)})` : ""}:</p>
 <table role="presentation" style="border-collapse:separate;width:100%;margin:0 0 6px">${rows}</table>`);
     return { sent: result.sent, error: result.error, skipped: false };
   }));
@@ -611,6 +624,11 @@ async function h(req, p, m) {
           return J({ error: "Enter a valid report range of no more than one year" }, 400);
         }
       }
+    } else if (scopedBody.action === "quick-task" && scopedBody.noteId) recordId = String(scopedBody.noteId);
+    else if (scopedBody.action === "quick-task") {
+      // A task added without a meeting goes on the week's "Tasks outside meetings" list: load that week.
+      const monday = taskListMonday(scopedBody.date);
+      if (monday) { rangeStart = monday; rangeEnd = monday; }
     } else recordId = String(scopedBody.noteId || scopedBody.id || scopedBody.meetingId || "");
   }
   if (r === "meeting-recording") {
@@ -1485,7 +1503,7 @@ async function h(req, p, m) {
       try { await save(d); } catch (error) { await delFile(id).catch(() => {}); throw error; }
       if (!manager) await notifyTask({
         to: projectManagers(d, project, account.id), subject: `${me.name} attached a file: ${task.title}`,
-        intro: `<b>${emailHtml(me.name)}</b> attached <b>${emailHtml(attachment.name)}</b> to a task in the meeting <b>${emailHtml(note.title)}</b>.`,
+        intro: `<b>${emailHtml(me.name)}</b> attached <b>${emailHtml(attachment.name)}</b> to a task${inNoteHtml(note)}.`,
         note, task, projectId: project.id, projectName: project.name, site: browserSiteUrl(u.origin),
         push: { title: `${me.name} attached a file`, body: `${task.title} · ${attachment.name}` },
       });
@@ -1627,7 +1645,7 @@ async function h(req, p, m) {
       const tellManagers = (note, task, what, lines = []) => isManager ? null : notifyTask({
         to: projectManagers(d, project, account.id),
         subject: `${me.name} ${what}: ${task.title}`,
-        intro: `<b>${emailHtml(me.name)}</b> ${emailHtml(what)} in the meeting <b>${emailHtml(note.title)}</b>.`,
+        intro: `<b>${emailHtml(me.name)}</b> ${emailHtml(what)}${inNoteHtml(note)}.`,
         lines, note, task, projectId: project.id, projectName: project.name, site,
         push: { title: `${me.name} ${what}`, body: `${task.title}${lines.length ? " · " + lines.join(" · ") : ""}` },
       });
@@ -1672,6 +1690,50 @@ async function h(req, p, m) {
           taskEmailsFailed: taskEmailResults.filter((result) => !result.sent && !result.skipped).length,
           emailErrors: [...new Set([...summaryResults, ...taskEmailResults].filter((result) => result.error).map((result) => result.error))],
         });
+      }
+      if (b.action === "quick-task") {
+        // A task added without a meeting, by anyone on the team and without approval. A team member adds
+        // it for themselves; an Admin or Collaborator can assign it to anyone. It goes on the week's
+        // "Tasks outside meetings" list, so it shows in that week and carries forward like any action item.
+        const monday = taskListMonday(b.date);
+        const title = String(b.title || "").trim().slice(0, 300);
+        const description = String(b.description || "").trim().slice(0, 2000);
+        const priority = ["High", "Medium", "Low"].includes(b.priority) ? b.priority : "Medium";
+        const dueDate = String(b.dueDate || "");
+        const assigneeId = isManager ? String(b.assigneeId ?? account.id) : account.id;
+        if (!monday) return J({ error: "Enter a valid date" }, 400);
+        if (!title) return J({ error: "Enter what needs to be done" }, 400);
+        if (dueDate && (!/^\d{4}-\d{2}-\d{2}T/.test(dueDate) || !Number.isFinite(new Date(dueDate).getTime()))) return J({ error: "Enter a valid deadline" }, 400);
+        if (assigneeId && !activeMembers.some((member) => member.id === assigneeId && project.members.some((entry) => entry.memberId === assigneeId && entry.role !== "Client"))) return J({ error: "Choose someone on this team" }, 400);
+        // Added to a chosen meeting (so it counts in that meeting's week), or to this week's list.
+        let list = b.noteId
+          ? d.meetingNotes.find((item) => item.id === String(b.noteId) && item.projectId === project.id)
+          : d.meetingNotes.find((item) => item.projectId === project.id && item.kind === "task-list" && item.date === monday);
+        if (b.noteId && !list) return J({ error: "That meeting was not found" }, 404);
+        if (list && (list.tasks || []).length >= 200) return J({ error: "This list already has the maximum number of tasks" }, 400);
+        const now = new Date().toISOString();
+        if (!list) {
+          list = {
+            id: uid().slice(0, 12), projectId: project.id, meetingId: "", kind: "task-list",
+            date: monday, title: TASK_LIST_TITLE, summary: "", transcript: "", participantSummaries: [], tasks: [],
+            createdBy: account.id, createdByName: me.name, createdAt: now, updatedAt: now,
+          };
+          d.meetingNotes.push(list);
+        }
+        const previousTasks = [...(list.tasks || [])];
+        const task = {
+          id: uid().slice(0, 12), title, description, assigneeId, dueDate, status: "Open", comments: [], priority,
+          remindersSent: [], createdBy: account.id, createdByName: me.name, createdAt: now,
+          completedAt: "", mentions: [], attachments: [],
+        };
+        list.tasks = [...previousTasks, task];
+        list.updatedAt = now;
+        await save(d);
+        await tellManagers(list, task, "added a task", [`Priority: ${priority}`, ...(dueDate ? [`Deadline: ${deadlineLabel(dueDate)}`] : []), ...(description ? [description.slice(0, 300)] : [])]);
+        const emailed = assigneeId && assigneeId !== account.id
+          ? await emailAssignedTasks(d, { tasks: [task], previousTasks, title: list.title, projectName: project.name, note: list, projectId: project.id, site })
+          : [];
+        return J({ ok: true, note: visibleNote(list, me), task, taskEmailsSent: emailed.filter((result) => result.sent).length });
       }
       const note = d.meetingNotes.find((item) => item.id === String(b.noteId || "") && item.projectId === project.id);
       if (!note) return J({ error: "Meeting note not found" }, 404);
@@ -1759,7 +1821,7 @@ async function h(req, p, m) {
         await save(d);
         const result = await notifyTask({
           to: tagged, subject: `${me.name} tagged you on a task: ${task.title}`,
-          intro: `<b>${emailHtml(me.name)}</b> tagged you on a task in the meeting <b>${emailHtml(note.title)}</b>${message ? `:</p><p style="margin:0 0 14px;padding:10px 12px;border-left:3px solid #4f46e5;background:#f8f9fd">${emailHtml(message)}` : "."}`,
+          intro: `<b>${emailHtml(me.name)}</b> tagged you on a task${inNoteHtml(note)}${message ? `:</p><p style="margin:0 0 14px;padding:10px 12px;border-left:3px solid #4f46e5;background:#f8f9fd">${emailHtml(message)}` : "."}`,
           note, task, projectId: project.id, projectName: project.name, site,
           push: { title: `${me.name} tagged you`, body: `${task.title}${message ? " · " + message : ""}` },
         });
@@ -1779,7 +1841,7 @@ async function h(req, p, m) {
         const to = [...(isManager ? [] : projectManagers(d, project, account.id)), ...(assignee ? [assignee] : [])].filter((person, index, list) => list.findIndex((item) => item.id === person.id) === index);
         await notifyTask({
           to, subject: `${me.name} commented on a task: ${task.title}`,
-          intro: `<b>${emailHtml(me.name)}</b> commented on a task in the meeting <b>${emailHtml(note.title)}</b>:</p><p style="margin:0 0 14px;padding:10px 12px;border-left:3px solid #4f46e5;background:#f8f9fd">${emailHtml(text)}`,
+          intro: `<b>${emailHtml(me.name)}</b> commented on a task${inNoteHtml(note)}:</p><p style="margin:0 0 14px;padding:10px 12px;border-left:3px solid #4f46e5;background:#f8f9fd">${emailHtml(text)}`,
           note, task, projectId: project.id, projectName: project.name, site,
           push: { title: `${me.name} commented`, body: `${task.title} · ${text}` },
         });
@@ -1922,6 +1984,12 @@ async function h(req, p, m) {
         throw error;
       }
       return J({ ok: true, organization: { id: organization.id, name, parentId, kind, parentName: parent.name, status: "active", canCreateProject: true, canAddChild: false } });
+    }
+    if (r === "push-test") {
+      // "Send a test" from the bell: a notification to the signed-in member's own devices, with the
+      // outcome in words, so a setup problem is visible instead of silent.
+      const result = await pushToMembers([account.id], { title: "LoopDesk test notification", body: "Notifications work on this device.", url: "/", tag: "push-test" });
+      return J({ ok: true, ...result });
     }
     if (r === "push-subscribe" || r === "push-unsubscribe") {
       // This browser's laptop / phone notifications for the signed-in member. A browser belongs to one
