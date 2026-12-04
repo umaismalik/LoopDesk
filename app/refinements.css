@@ -326,3 +326,21 @@ button,a,select,summary,label,[role=tab],input[type=checkbox],input[type=radio]{
 .mn-viewer-body img,.mn-viewer-body video{max-width:100%;max-height:100%;border-radius:10px;background:#000;object-fit:contain}
 .mn-viewer-body video{width:100%}
 @media (max-width:640px){.mn-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Task forms: the description spans the whole row under the title */
+.mn-add-task>.mn-add-desc-field{grid-column:1/-1}
+.mn-add-task>.mn-add-desc-field textarea{min-height:42px;resize:vertical}
+.mn-add-task>input:first-of-type{grid-column:1/-1}
+.mn-add-task:not(.own){grid-template-columns:repeat(3,minmax(0,1fr)) auto}
+.mn-add-task.own{grid-template-columns:repeat(2,minmax(0,1fr)) auto}
+@media (max-width:560px){.mn-add-task:not(.own),.mn-add-task.own{grid-template-columns:repeat(2,minmax(0,1fr))}.mn-add-task .btn{grid-column:1/-1}}
+
+/* "From earlier meetings": closed until opened */
+.mn-carried:not(.open){gap:0;padding:0}
+.mn-carried-toggle{display:flex;align-items:center;gap:8px;flex-wrap:wrap;width:100%;padding:12px 14px;border:0;background:none;font:inherit;text-align:left;cursor:pointer;color:var(--ink)}
+.mn-carried.open .mn-carried-toggle{padding:0 0 4px}
+.mn-carried-toggle b{font-size:14px}
+.mn-carried-toggle small{font-size:12px;font-weight:600;color:var(--mut)}
+.mn-carried-toggle .mn-chevron{margin-left:auto;transition:transform .2s}
+.mn-carried.open .mn-carried-toggle .mn-chevron{transform:rotate(180deg)}
+@media (pointer:coarse){.mn-carried-toggle{min-height:48px}}

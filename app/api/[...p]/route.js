@@ -1770,8 +1770,11 @@ async function h(req, p, m) {
           completedAt: "", mentions: [], attachments: [],
         };
         list.tasks = [...previousTasks, task];
+        const mentioned = newMentions("", description, team, account.id);
+        addMentions(task, mentioned);
         list.updatedAt = now;
         await save(d);
+        await tellMentioned(list, task, mentioned, "description", description);
         await tellManagers(list, task, "added a task", [`Priority: ${priority}`, ...(dueDate ? [`Deadline: ${deadlineLabel(dueDate)}`] : []), ...(description ? [description.slice(0, 300)] : [])]);
         const emailed = assigneeId && assigneeId !== account.id
           ? await emailAssignedTasks(d, { tasks: [task], previousTasks, title: list.title, projectName: project.name, note: list, projectId: project.id, site })

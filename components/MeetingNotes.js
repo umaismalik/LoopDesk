@@ -35,7 +35,7 @@ const weekTitle = (monday) => {
 const monthOfWeek = (monday) => addDays(monday, 3).slice(0, 7);
 const PERIOD_KEY = "rw-mn-period";
 const SECTION_KEY = "rw-mn-section";
-const EMPTY_QUICK = { title: "", assigneeId: null, dueDate: "", priority: "Medium", noteId: "" };
+const EMPTY_QUICK = { title: "", description: "", assigneeId: null, dueDate: "", priority: "Medium", noteId: "" };
 const monthTitle = (value) => new Date(`${value}-01T00:00:00`).toLocaleDateString("en-GB", { month: "long", year: "numeric" });
 const initials = (name) => String(name || "?").split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase();
 const AVATAR_COLORS = ["#4f46e5", "#0f9f8f", "#d97706", "#7c3aed", "#db2777", "#0891b2", "#65a30d"];
@@ -129,6 +129,8 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   const [openMembers, setOpenMembers] = useState(() => new Set());
   const [openGroups, setOpenGroups] = useState(() => new Set());
   const [taskPanels, setTaskPanels] = useState({});
+  // "From earlier meetings" in an open note's tasks starts closed; it can be long.
+  const [carriedListOpen, setCarriedListOpen] = useState(false);
   const [highlightTask, setHighlightTask] = useState("");
   // Tasks from earlier meetings still not completed when the open note's meeting was held.
   const [carried, setCarried] = useState([]);
@@ -150,7 +152,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   const openNote = (note) => {
     baselineRef.current = note ? JSON.stringify(note) : "";
     setSelected(note); setBackTo("");
-    setOpenMembers(new Set()); setOpenGroups(new Set()); setTaskPanels({}); setHighlightTask("");
+    setOpenMembers(new Set()); setOpenGroups(new Set()); setTaskPanels({}); setHighlightTask(""); setCarriedListOpen(false);
   };
   const toggleTaskPanel = (taskId, panel) => setTaskPanels((panels) => ({ ...panels, [taskId]: panels[taskId] === panel ? "" : panel }));
 
@@ -319,7 +321,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     if (!quick.title.trim()) return;
     setBusy(true); setError(""); setNotice("");
     const result = await request({
-      action: "quick-task", date: weekStart, title: quick.title.trim(), priority: quick.priority,
+      action: "quick-task", date: weekStart, title: quick.title.trim(), description: quick.description.trim(), priority: quick.priority,
       dueDate: quick.dueDate ? new Date(`${quick.dueDate}T23:59:00`).toISOString() : "",
       ...(canManageContent ? { assigneeId: quick.assigneeId || "" } : {}),
       ...(quick.noteId ? { noteId: quick.noteId } : {}),
@@ -413,12 +415,12 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     else setNotice(`${what} assigned${result.taskEmailsSent ? ` and emailed to ${result.taskEmailsSent} team member(s)` : ""}.`);
     return true;
   };
-  const newTask = (title, assigneeId, extra = {}) => ({ id: crypto.randomUUID(), title, description: selected?.summary || "", assigneeId, dueDate: "", status: "Open", priority: "Medium", comments: [], ...extra });
+  const newTask = (title, assigneeId, extra = {}) => ({ id: crypto.randomUUID(), title, description: "", assigneeId, dueDate: "", status: "Open", priority: "Medium", comments: [], ...extra });
   const addTask = async (event) => {
     event.preventDefault();
     if (!taskTitle.trim()) return;
-    const saved = await createTasks([newTask(taskTitle.trim(), taskAssignee, { dueDate: taskDeadline ? new Date(taskDeadline).toISOString() : "", priority: taskPriority })]);
-    if (saved) { setTaskTitle(""); setTaskAssignee(""); setTaskDeadline(""); setTaskPriority("Medium"); }
+    const saved = await createTasks([newTask(taskTitle.trim(), taskAssignee, { description: taskDescription.trim(), dueDate: taskDeadline ? new Date(taskDeadline).toISOString() : "", priority: taskPriority })]);
+    if (saved) { setTaskTitle(""); setTaskDescription(""); setTaskAssignee(""); setTaskDeadline(""); setTaskPriority("Medium"); }
   };
   // A member card's "Next tasks" lines that are not yet action items assigned to that member.
   const unassignedNextTasks = (card) => (card.tasks || []).map((line) => String(line).trim()).filter(Boolean)
@@ -752,6 +754,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
           <option value="">None</option>
           {meetingNotes.map((note) => <option key={note.id} value={note.id}>{new Date(`${note.date}T12:00:00`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })} · {note.title}</option>)}
         </select></label>}
+        <label>Description <small>(optional)</small><MentionField as="textarea" people={mentionPeople} rows="3" maxLength="2000" value={quick.description} onChange={(event) => setQuick((current) => ({ ...current, description: event.target.value }))} placeholder="Details, links, what done looks like… Type @ to mention someone." /></label>
         <div className="mn-quick-row">
           <label>Due date<input type="date" value={quick.dueDate} onChange={(event) => setQuick({ ...quick, dueDate: event.target.value })} /></label>
           <label>Priority<select value={quick.priority} onChange={(event) => setQuick({ ...quick, priority: event.target.value })}><option>High</option><option>Medium</option><option>Low</option></select></label>
@@ -830,6 +833,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
 
         {tab === "tasks" && canManageContent && <form className="mn-add-task" ref={taskFormRef} onSubmit={addTask} aria-label="Add a task">
           <input required maxLength="300" placeholder="Add a task…" value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} />
+          <MentionField as="textarea" className="mn-add-desc-field" people={mentionPeople} rows="2" maxLength="2000" placeholder="Description (optional)… Type @ to mention someone" value={taskDescription} onChange={(event) => setTaskDescription(event.target.value)} aria-label="Task description" />
           <select aria-label="Assignee" value={taskAssignee} onChange={(event) => setTaskAssignee(event.target.value)}><option value="">Unassigned</option>{members.filter((member) => member.role !== "Client" && member.status === "active").map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select>
           <select aria-label="Task priority" value={taskPriority} onChange={(event) => setTaskPriority(event.target.value)}><option>High</option><option>Medium</option><option>Low</option></select>
           <input aria-label="Deadline" type="datetime-local" value={taskDeadline} onChange={(event) => setTaskDeadline(event.target.value)} />
@@ -837,6 +841,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
         </form>}
         {tab === "tasks" && !canManageContent && <form className="mn-add-task own" onSubmit={addOwnTask} aria-label="Add my task">
           <input required maxLength="300" placeholder="Add a task for yourself…" value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} />
+          <MentionField as="textarea" className="mn-add-desc-field" people={mentionPeople} rows="2" maxLength="2000" placeholder="Description (optional)… Type @ to mention someone" value={taskDescription} onChange={(event) => setTaskDescription(event.target.value)} aria-label="Task description" />
           <select aria-label="Task priority" value={taskPriority} onChange={(event) => setTaskPriority(event.target.value)}><option>High</option><option>Medium</option><option>Low</option></select>
           <input aria-label="Deadline" type="datetime-local" value={taskDeadline} onChange={(event) => setTaskDeadline(event.target.value)} />
           <button className="btn" disabled={busy}>{busy ? "Saving…" : "Add"}</button>
@@ -890,9 +895,13 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
         </div>}
 
         {tab === "tasks" && <div className="mn-pane">
-          {!!carried.length && <section className="mn-carried">
-            <h3>From earlier meetings <small>{carriedPending.length} not completed{carried.length > carriedPending.length ? ` · ${carried.length - carriedPending.length} completed since` : ""}</small></h3>
-            {carried.map((task) => <article id={"mn-task-" + task.id} className={"mn-task carried st-" + String(task.status || "Open").replace(" ", "") + (isOverdue(task) ? " overdue" : "")} key={task.origin.noteId + task.id}>
+          {!!carried.length && <section className={"mn-carried" + (carriedListOpen ? " open" : "")}>
+            <button type="button" className="mn-carried-toggle" aria-expanded={carriedListOpen} onClick={() => setCarriedListOpen((open) => !open)}>
+              <b>From earlier meetings</b>
+              <small>{carriedPending.length} not completed{carried.length > carriedPending.length ? ` · ${carried.length - carriedPending.length} completed since` : ""}</small>
+              <span className="mn-chevron"><Icon d={CHEVRON} /></span>
+            </button>
+            {carriedListOpen && carried.map((task) => <article id={"mn-task-" + task.id} className={"mn-task carried st-" + String(task.status || "Open").replace(" ", "") + (isOverdue(task) ? " overdue" : "")} key={task.origin.noteId + task.id}>
               <div className="mn-task-top">
                 <p className="mn-task-title">{task.title}</p>
                                 <span className={"pill " + (task.priority || "Medium")}>{task.priority || "Medium"}</span>
