@@ -10,7 +10,7 @@ const BUILDING = "M4 21V5a2 2 0 012-2h8a2 2 0 012 2v16M16 9h2a2 2 0 012 2v10M3 2
 const CALENDAR = "M8 3v3M16 3v3M4 8h16M5 5h14a1 1 0 011 1v13a1 1 0 01-1 1H5a1 1 0 01-1-1V6a1 1 0 011-1z";
 const Fact = ({ d }) => <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
 
-// Platform Admin console: every company on LoopDesk (signed up or existing), with its owner, size and
+// Super Admin (platform) console: every company on LoopDesk (signed up or existing), with its owner, size and
 // plan. The operator can change a company's plan or suspend / reactivate it. Company data itself
 // (tickets, chats, files) is never shown here.
 const PLAN_LABEL = { trial: "Trial", starter: "Starter", business: "Business", enterprise: "Enterprise", "": "Not set" };
@@ -190,6 +190,6 @@ export default function PlatformConsole({ keyValue, onCompanyDeleted }) {
         <button className="btn pc-delete-confirm" disabled={!removal.summary || removal.busy || removal.typed.trim() !== removal.tenant.name}>{removal.busy && removal.summary ? "Deleting…" : "Delete company"}</button>
       </div>
     </form></div>}
-    <p className="note">Changes apply within about a minute. Platform admins are set with PLATFORM_ADMIN_EMAILS on the server (comma separated); by default, the ADMIN_EMAIL account.</p>
+    <p className="note">Changes apply within about a minute. Super admins are set with PLATFORM_ADMIN_EMAILS on the server (comma separated); by default, the ADMIN_EMAIL account.</p>
   </section>;
 }

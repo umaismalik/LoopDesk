@@ -18,7 +18,12 @@ const ActivityLog = dynamic(() => import("../components/ActivityLog"), { ssr: fa
 const TeamChat = dynamic(() => import("../components/TeamChat"), { ssr: false, loading: screenLoading });
 const PlatformConsole = dynamic(() => import("../components/PlatformConsole"), { ssr: false, loading: screenLoading });
 
-const STATUS = ["Open", "In Progress", "Testing", "Completed", "Reopened"], PRIO = ["High", "Medium", "Low"], ROLES = ["Admin", "Developer", "Collaborator", "Client"];
+const STATUS = ["Open", "In Progress", "Testing", "Completed", "Reopened"], PRIO = ["High", "Medium", "Low"];
+// Project roles (the API checks the same list). Collaborators can invite anyone except as Admin or Collaborator.
+const TEAM_ROLES = ["Developer", "Designer (Multimedia)", "DevOps Developer", "UI/UX Designer", "Content Writer"];
+const ROLES = ["Admin", "Collaborator", ...TEAM_ROLES, "Client"];
+// A role as a CSS class for its badge: "UI/UX Designer" → "rUIUXDesigner".
+const roleClass = (role) => "r" + String(role || "").replace(/[^A-Za-z]/g, "");
 const CATS = ["Requirements & Design", "Reports & Releases", "Guides & Communication", "Other"];
 const today = () => new Date().toISOString().slice(0, 10);
 const localDateKey = (d) => [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
@@ -1723,7 +1728,7 @@ export default function Page() {
     </div></div>
   );
 
-  const nav = client ? [["portal", "My Tickets"], ...(canUseMeetings ? [["meetings", "Meetings"]] : [])] : [["all", "Dashboard"], ["issue", "Issues"], ["feature", "Features"], ["files", "Attachments"], ["team", "Team"], ["chat", "Team Chat"], ...(canUseMeetings ? [["meetings", "Meetings"], ["meeting-notes", "Meeting Notes"]] : []), ...(admin ? [["activity", "Activity"]] : []), ...(isPlatformAdmin ? [["platform", "Platform Admin"]] : [])];
+  const nav = client ? [["portal", "My Tickets"], ...(canUseMeetings ? [["meetings", "Meetings"]] : [])] : [["all", "Dashboard"], ["issue", "Issues"], ["feature", "Features"], ["files", "Attachments"], ["team", "Team"], ["chat", "Team Chat"], ...(canUseMeetings ? [["meetings", "Meetings"], ["meeting-notes", "Meeting Notes"]] : []), ...(admin ? [["activity", "Activity"]] : []), ...(isPlatformAdmin ? [["platform", "Super Admin"]] : [])];
   const firstOfMonth = new Date(meetingMonth.getFullYear(), meetingMonth.getMonth(), 1);
   const calendarStart = new Date(firstOfMonth); calendarStart.setDate(firstOfMonth.getDate() - ((firstOfMonth.getDay() + 6) % 7));
   const calendarDates = Array.from({ length: 42 }, (_, i) => { const date = new Date(calendarStart); date.setDate(calendarStart.getDate() + i); return date; });
@@ -1784,7 +1789,7 @@ export default function Page() {
           <span className="mobile-view">{activeProject?.name}</span>
         </div>
         {view !== "chat" && <header className="top">
-          <div><h1>{{ all: "Support Dashboard", issue: "Issues Log", feature: "Features Log", team: "Team & Roles", meetings: "Meeting Calendar", "meeting-notes": "Meeting Notes & Tasks", activity: "Activity Log", files: "Attachments", account: "My Account", portal: "My Tickets", chat: "Team Chat", platform: "Platform Admin" }[view]}</h1><p><b>{activeOrganization?.name}</b> · <b>{activeProject?.name}</b> · Signed in as <b>{me.name}</b> <span className={"pill r" + me.role}>{me.role}</span></p></div>
+          <div><h1>{{ all: "Support Dashboard", issue: "Issues Log", feature: "Features Log", team: "Team & Roles", meetings: "Meeting Calendar", "meeting-notes": "Meeting Notes & Tasks", activity: "Activity Log", files: "Attachments", account: "My Account", portal: "My Tickets", chat: "Team Chat", platform: "Super Admin" }[view]}</h1><p><b>{activeOrganization?.name}</b> · <b>{activeProject?.name}</b> · Signed in as <b>{me.name}</b> <span className={"pill " + roleClass(me.role)}>{me.role}</span>{isPlatformAdmin && <span className="pill rSuperAdmin">Super Admin</span>}</p></div>
           <div className="top-actions">
             {["issue", "feature", "portal"].includes(view) && <div className="acts">
               {view !== "issue" && <button className={"btn" + (view === "portal" ? " alt" : "")} onClick={() => setModal(blank("feature"))}>+ New Feature</button>}
@@ -2045,7 +2050,7 @@ export default function Page() {
           {!tickets.length && <tr><td colSpan="7" className="empty">You have not raised any tickets yet. Use the buttons above to raise one.</td></tr>}</tbody></table></div>
           <div className="tools"><span className="note">Showing {tickets.length ? ticketOffset + 1 : 0}–{ticketOffset + tickets.length} of {ticketTotal} tickets</span><button className="btn alt" disabled={ticketOffset === 0 || ticketPageLoading} onClick={() => loadTicketPage(Math.max(0, ticketOffset - 100))}>Previous</button><button className="btn alt" disabled={!ticketHasMore || ticketPageLoading} onClick={() => loadTicketPage(ticketOffset + 100)}>{ticketPageLoading ? "Loading…" : "Next"}</button></div></section>) : view === "account" ? (<section className="acc">
           <div className="panel"><h3>Profile</h3>
-            <div className="prof"><span className="av">{me.name.split(" ").map((w) => w[0]).slice(0, 2).join("").toUpperCase()}</span><div><b>{me.name}</b><div className="dd">{me.email}</div><span className={"pill r" + me.role}>{me.role}</span></div></div>
+            <div className="prof"><span className="av">{me.name.split(" ").map((w) => w[0]).slice(0, 2).join("").toUpperCase()}</span><div><b>{me.name}</b><div className="dd">{me.email}</div><span className={"pill " + roleClass(me.role)}>{me.role}</span>{isPlatformAdmin && <span className="pill rSuperAdmin">Super Admin</span>}</div></div>
             <form onSubmit={(e) => saveAcct(e, false)}><div className="g">
               <label>Full name<input required {...A("name")} /></label><label>Phone number<input type="tel" {...A("phone")} /></label>
               <label>Email<input disabled value={me.email} /></label><label>Role<input disabled value={me.role} /></label></div>
@@ -2085,27 +2090,27 @@ export default function Page() {
             </tbody></table></div> : <div className="files-empty"><span className="files-drop-icon"><Ic d={CLIP} /></span><b>No files in {CATS[fc]} yet</b><span>Upload a file or add a link above. Ticket attachments appear here too.</span></div>}
           <div className="tools"><span className="note">Showing {files.length ? fileOffset + 1 : 0}–{fileOffset + files.length} of {fileTotal} files</span><button className="btn alt" disabled={!fileOffset || fileLoading} onClick={() => loadFilePage(Math.max(0, fileOffset - 100))}>Previous</button><button className="btn alt" disabled={!fileHasMore || fileLoading} onClick={() => loadFilePage(fileOffset + 100)}>{fileLoading ? "Loading…" : "Next"}</button></div>
         </section>) : view === "platform" && isPlatformAdmin ? <PlatformConsole keyValue={key} onCompanyDeleted={() => load(key)} /> : view === "activity" ? <ActivityLog audit={audit} offset={auditOffset} total={auditTotal} hasMore={auditHasMore} loading={auditLoading} onPage={loadAuditPage} /> : view === "chat" ? <TeamChat key={projectId} projectId={projectId} keyValue={key} me={me} members={members} projectName={activeProject?.name || ""} organizationName={activeOrganization?.name || ""} pulseChannels={pulseChannels} lastRead={chatRead} onRead={markChatRead} onOpenTicket={openTicket} /> : view === "team" ? (<>
-          {admin && (<section className="panel"><h3>Invite a member to {activeProject?.name}</h3>
+          {(admin || me.role === "Collaborator") && (<section className="panel"><h3>Invite a member to {activeProject?.name}</h3>
             <p className="note">This invitation is for <b>{activeProject?.name}</b> only. Members can have different roles in other projects.</p>
             <form className="tools" onSubmit={sendInvite}>
               <input required type="email" placeholder="Email address" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
-              <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>{ROLES.map((r) => <option key={r}>{r}</option>)}</select>
+              <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>{ROLES.filter((r) => admin || !["Admin", "Collaborator"].includes(r)).map((r) => <option key={r}>{r}</option>)}</select>
               <button className="btn">Send invite</button></form>
             {msg && <p className="note">{msg}</p>}
             {invites.map((i) => (<div className="inv" key={i.token}><span>{i.email} <em>({i.role} · {activeProject?.name}, pending)</em></span>
               <button className="ic" onClick={() => navigator.clipboard.writeText(location.origin + "/?invite=" + i.token)}>Copy link</button>
-              <button className="ic dl" onClick={() => adm("remove", { token: i.token })}>Revoke</button></div>))}
+              {admin && <button className="ic dl" onClick={() => adm("remove", { token: i.token })}>Revoke</button>}</div>))}
           </section>)}
           <section className="panel"><div className="wrap"><table className="tm ticket-cards team-cards"><thead><tr><th>Name</th><th>Email</th><th>Phone</th><th>Role</th><th>Status</th><th></th></tr></thead><tbody>
             {members.map((m) => (<tr key={m.id}><td className="tt tc-title">{m.name}</td><td data-label="Email">{m.email}</td><td data-label="Phone">{m.phone || "-"}</td>
-              <td data-label="Role"><select disabled={!admin || m.id === me.id} value={m.role} onChange={(e) => adm("role", { id: m.id, role: e.target.value })}>{ROLES.map((r) => <option key={r}>{r}</option>)}</select></td>
+              <td data-label="Role"><select disabled={!admin || m.id === me.id} value={m.role} onChange={(e) => adm("role", { id: m.id, role: e.target.value })}>{(ROLES.includes(m.role) ? ROLES : [m.role, ...ROLES]).map((r) => <option key={r}>{r}</option>)}</select></td>
               <td data-label="Status"><span className={"pill " + (m.status === "disabled" ? "Low" : "rDeveloper")}>{m.status === "disabled" ? "Disabled" : "Active"}</span></td>
               <td className="ra tc-wide">{admin && m.id !== me.id && (<>
                 <button className="ic" onClick={async () => { const r = await api("adminreset", { id: m.id }, key, projectId); setMsg(r.sent ? "Reset link emailed to " + m.email : (r.emailError || "Email could not be sent.") + " Send this link to " + m.name + ": " + r.link); }}>Reset password</button>
                 <button className="ic" onClick={() => adm("status", { id: m.id, disabled: m.status !== "disabled" })}>{m.status === "disabled" ? "Enable" : "Disable"}</button>
                 <button className="ic dl" aria-label={"Remove " + m.name} title="Remove from project" onClick={() => confirm("Remove " + m.name + "?") && adm("remove", { id: m.id })}><Ic d={TRASH} /></button></>)}</td></tr>))}
           </tbody></table></div>
-          <p className="note">Roles and team membership apply only to {activeProject?.name} in {activeOrganization?.name}. Admin and Collaborator: full access to tickets (create, edit, assign, change status, delete). Developer: sees only the tickets assigned to them or raised by them (with their attachments and meeting-note tasks), can create tickets and edit or change the status of their own tickets; cannot reassign or delete. Assignees are emailed the full task when they are assigned. For meeting cards, saved meeting notes, and task details, only Admins and Collaborators can edit; other team members can change status on tasks assigned to them or request one-hour admin-approved edit access. Client: sees only tickets they raised in this project; can create, update, reopen and delete them.</p></section>
+          <p className="note">Roles apply only to {activeProject?.name} in {activeOrganization?.name}. <b>Admin</b>: everything. <b>Collaborator</b>: every ticket and meeting note, and can invite people except as Admin or Collaborator; cannot create or delete companies. <b>Developer, Designer (Multimedia), DevOps Developer, UI/UX Designer, Content Writer</b>: see the tickets and tasks assigned to them or raised by them, and update their own work. <b>Client</b>: sees and manages only the tickets they raised.</p></section>
         </>) : (<>
           {view === "all" ? <Dashboard key={projectId} apiGet={(path) => api(path, null, key, projectId)} members={members} projectName={activeProject?.name || ""} onOpenTicket={openTicket} refreshKey={liveVersion} /> : (
           <section className="panel">
@@ -2118,7 +2123,7 @@ export default function Page() {
               <button type="button" className="btn alt export-btn" disabled={!rows.length} title={`Download the ${rows.length} ticket(s) shown below as an Excel CSV`} onClick={exportCsv}>
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3" /></svg>Export CSV</button>
             </div>
-            <p className="note">Showing {tickets.length ? ticketOffset + 1 : 0}–{ticketOffset + tickets.length} of {ticketTotal} tickets. Search and filters apply to this page.{me.role === "Developer" && " You see only the tickets assigned to you or raised by you."}</p>
+            <p className="note">Showing {tickets.length ? ticketOffset + 1 : 0}–{ticketOffset + tickets.length} of {ticketTotal} tickets. Search and filters apply to this page.{TEAM_ROLES.includes(me.role) && " You see only the tickets assigned to you or raised by you."}</p>
             <div className="wrap"><table className="ticket-cards">
               <thead><tr><th>ID</th><th>Ticket</th><th>Raised</th><th>Priority</th><th>Assignee</th><th>Release</th><th>Status</th><th>Completed</th><th className="ra-h">Actions</th></tr></thead>
               <tbody>

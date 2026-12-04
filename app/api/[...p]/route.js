@@ -154,7 +154,11 @@ async function deleteGoogleCalendarEvent(d, eventId, organizationId) {
   if (!response.ok && response.status !== 404 && response.status !== 410) throw new Error(`Google Calendar returned ${response.status}`);
 }
 const pub = (m) => ({ id: m.id, name: m.name, email: m.email, phone: m.phone || "", role: m.role, hasPw: !!m.pw, status: m.status || "active" });
-const ROLES = ["Admin", "Developer", "Collaborator", "Client"];
+// Project roles. Admin: everything. Collaborator: every ticket and meeting note, invites anyone except as
+// Admin or Collaborator, cannot create or delete companies. The team roles (Developer and the rest) see
+// the tickets and tasks that are theirs. Client: raises and follows their own tickets.
+const TEAM_ROLES = ["Developer", "Designer (Multimedia)", "DevOps Developer", "UI/UX Designer", "Content Writer"];
+const ROLES = ["Admin", "Collaborator", ...TEAM_ROLES, "Client"];
 const td = () => new Date().toISOString().slice(0, 10);
 const esc = (v) => String(v).replace(/[<>&"]/g, "");
 const emailHtml = (value) => String(value).replace(/[&<>"']/g, (character) => ({
@@ -195,7 +199,8 @@ const ownsTicket = (ticket, memberId) => (ticket.assignees || []).includes(membe
 // Developers only see the tickets assigned to them (or that they raised), and only the files of those
 // tickets plus project-wide documents that are not tied to any ticket. The database query applies the
 // same rule; this filter keeps local storage and an older schema consistent with it.
-const limitedToOwnTickets = (member) => member?.role === "Developer";
+// Every role except Admin, Collaborator and Client (who has a portal of their own) sees only its own work.
+const limitedToOwnTickets = (member) => !!member?.role && !["Admin", "Collaborator", "Client"].includes(member.role);
 const visibleTickets = (tickets, member) => limitedToOwnTickets(member) ? tickets.filter((t) => ownsTicket(t, member.id)) : tickets;
 const visibleFiles = (files, tickets, member) => !limitedToOwnTickets(member) ? files : files.filter((file) => {
   if (!file.ticket) return true;
@@ -493,7 +498,11 @@ ${link ? `<a href="${link}" style="display:inline-block;padding:9px 16px;backgro
 const ROLE_ABOUT = {
   Admin: "manage the project, its team, tickets and settings",
   Collaborator: "work on every ticket and manage meeting notes",
-  Developer: "work on the tickets assigned to you",
+  Developer: "work on the tickets and tasks assigned to you",
+  "Designer (Multimedia)": "work on the design and multimedia tickets and tasks assigned to you",
+  "DevOps Developer": "work on the infrastructure and deployment tickets and tasks assigned to you",
+  "UI/UX Designer": "work on the UI/UX tickets and tasks assigned to you",
+  "Content Writer": "work on the content tickets and tasks assigned to you",
   Client: "raise and follow your own tickets and requests",
 };
 const UNIT_LABEL = { department: "Department", subsidiary: "Sub-company" };
@@ -2409,11 +2418,13 @@ async function h(req, p, m) {
       if (x) { if (!x.url) await delFile(path.basename(x.id)); d.files = d.files.filter((y) => y !== x); log(d, me.name, "Deleted file", x.name); await save(d); }
       return J({ ok: true });
     }
-    if (me.role !== "Admin") return J({ error: "Admin only" }, 403);
+    // A Collaborator may also invite, but not as Admin or Collaborator.
+    if (me.role !== "Admin" && !(r === "invite" && me.role === "Collaborator")) return J({ error: "Admin only" }, 403);
     const b = await req.json();
     if (r === "invite") {
       b.email = String(b.email || "").trim().toLowerCase();
       if (!ROLES.includes(b.role) || !b.email) return J({ error: "Invalid input" }, 400);
+      if (me.role !== "Admin" && ["Admin", "Collaborator"].includes(b.role)) return J({ error: "Only an Admin can invite someone as Admin or Collaborator" }, 403);
       const existing = d.members.find((x) => x.email === b.email);
       if (existing && project.members.some((x) => x.memberId === existing.id)) return J({ error: "Already a member of " + project.name }, 400);
       if (d.invites.some((x) => x.projectId === project.id && x.email === b.email)) return J({ error: "An invitation is already pending for this project" }, 400);

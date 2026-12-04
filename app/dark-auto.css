@@ -230,3 +230,7 @@ html[data-theme="dark"] .mn-carried-in li button{background:var(--card)}
 html[data-theme="dark"] .mn-carried-in li button:hover{background:var(--card-2)}
 html[data-theme="dark"] .mn-overdue-chip{color:var(--bad-ink,hsl(4 76% 68%));background:var(--card-2);border:1px solid hsl(3 40% 30%)}
 html[data-theme="dark"] .mn-tile-wait.big{border-top-color:var(--line)}
+html[data-theme="dark"] .pill.rDesignerMultimedia{background:hsl(326 42% 17%);color:hsl(336 74% 68%)}
+html[data-theme="dark"] .pill.rDevOpsDeveloper{background:hsl(204 42% 17%);color:hsl(201 85% 73%)}
+html[data-theme="dark"] .pill.rUIUXDesigner{background:hsl(269 42% 17%);color:hsl(273 67% 68%)}
+html[data-theme="dark"] .pill.rContentWriter{background:hsl(80 42% 17%);color:hsl(86 69% 77%)}

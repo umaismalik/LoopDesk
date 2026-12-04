@@ -316,8 +316,9 @@ as $$
   )
 $$;
 
--- Which tickets a project member may see: Clients see the tickets they raised, Developers see the
--- tickets assigned to them or raised by them, Admins and Collaborators see every ticket.
+-- Which tickets a project member may see: Clients see the tickets they raised, team roles (Developer,
+-- Designer, DevOps Developer, UI/UX Designer, Content Writer) see the tickets assigned to them or raised
+-- by them, Admins and Collaborators see every ticket.
 create or replace function public.ticket_visible_to_member(
   p_project_id text,
   p_ticket_id text,
@@ -335,7 +336,7 @@ as $$
       select 1 from public.tickets t
        where t.project_id = p_project_id and t.id = p_ticket_id and t.created_by = p_member_id
     )
-    when p_role = 'Developer' then exists (
+    when p_role not in ('Admin', 'Collaborator') then exists (
       select 1 from public.tickets t
        where t.project_id = p_project_id and t.id = p_ticket_id
          and (
@@ -638,7 +639,7 @@ begin
               and ticket.created_by = current_member_id
          )
        )
-       and (member_project_role <> 'Developer' or file.ticket_id = '' or public.ticket_visible_to_member(file.project_id, file.ticket_id, member_project_role, current_member_id))
+       and (member_project_role in ('Admin', 'Collaborator', 'Client') or file.ticket_id = '' or public.ticket_visible_to_member(file.project_id, file.ticket_id, member_project_role, current_member_id))
        and (record_id is null or file.id = record_id);
   elsif collection_name = 'audit' then
     if member_project_role = 'Admin' then
@@ -718,7 +719,7 @@ begin
                     and ticket.created_by = current_member_id
                )
              )
-             and (member_project_role <> 'Developer' or file.ticket_id = '' or public.ticket_visible_to_member(file.project_id, file.ticket_id, member_project_role, current_member_id))
+             and (member_project_role in ('Admin', 'Collaborator', 'Client') or file.ticket_id = '' or public.ticket_visible_to_member(file.project_id, file.ticket_id, member_project_role, current_member_id))
              and (record_id is null or file.id = record_id)
            order by file.payload->>'at' desc nulls last, file.id
            limit safe_page_size offset safe_page_offset
