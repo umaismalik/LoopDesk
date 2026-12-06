@@ -373,3 +373,23 @@ button,a,select,summary,label,[role=tab],input[type=checkbox],input[type=radio]{
   .mn-add-task .btn{grid-column:1/-1}
   .mn-add-task:not(.own)>select:first-of-type{grid-column:1/-1}
 }
+
+/* Add a task in a meeting: a button first, the form only after it is pressed */
+.mn-detail>.mn-add-open{justify-self:start;margin:14px 0 6px}
+.mn-detail .mn-add-task.mn-add-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:12px;align-items:end;width:100%;max-width:760px;padding:14px 16px;margin:14px 0 6px;border:1px solid var(--line);border-radius:var(--radius);background:var(--card);box-shadow:var(--shadow-md);animation:fade-up .2s ease-out}
+.mn-add-form:focus-within{border-color:var(--line-2)}
+.mn-add-form label{display:grid;gap:5px;min-width:0;font-size:12.5px;font-weight:600;color:var(--ink-2)}
+.mn-add-form label small{font-weight:400;color:var(--mut)}
+.mn-add-form input,.mn-add-form select,.mn-add-form textarea{width:100%;min-width:0;min-height:40px;font-weight:400}
+.mn-add-form textarea{min-height:72px;resize:vertical}
+.mn-add-form .mn-add-full,.mn-add-head,.mn-add-actions{grid-column:1/-1}
+.mn-add-head{display:flex;align-items:center;justify-content:space-between}
+.mn-add-head b{font-size:15px;color:var(--ink)}
+.mn-add-close{display:grid;place-items:center;width:32px;height:32px;border:0;border-radius:50%;background:var(--card-2);color:var(--mut);font-size:20px;line-height:1;cursor:pointer}
+.mn-add-close:hover{background:var(--line);color:var(--ink)}
+.mn-add-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+@media (max-width:560px){
+  .mn-detail .mn-add-task.mn-add-form{grid-template-columns:1fr;padding:12px;max-width:none}
+  .mn-add-actions .btn{flex:1}
+  .mn-detail>.mn-add-open{justify-self:stretch;width:100%}
+}

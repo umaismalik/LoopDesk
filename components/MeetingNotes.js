@@ -131,6 +131,8 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   const [taskPanels, setTaskPanels] = useState({});
   // "From earlier meetings" in an open note's tasks starts closed; it can be long.
   const [carriedListOpen, setCarriedListOpen] = useState(false);
+  // The add-a-task form in a meeting stays closed until "+ Add task" is pressed.
+  const [addOpen, setAddOpen] = useState(false);
   const [highlightTask, setHighlightTask] = useState("");
   // Tasks from earlier meetings still not completed when the open note's meeting was held.
   const [carried, setCarried] = useState([]);
@@ -152,7 +154,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   const openNote = (note) => {
     baselineRef.current = note ? JSON.stringify(note) : "";
     setSelected(note); setBackTo("");
-    setOpenMembers(new Set()); setOpenGroups(new Set()); setTaskPanels({}); setHighlightTask(""); setCarriedListOpen(false);
+    setOpenMembers(new Set()); setOpenGroups(new Set()); setTaskPanels({}); setHighlightTask(""); setCarriedListOpen(false); setAddOpen(false);
   };
   const toggleTaskPanel = (taskId, panel) => setTaskPanels((panels) => ({ ...panels, [taskId]: panels[taskId] === panel ? "" : panel }));
 
@@ -388,8 +390,8 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     setBusy(false);
     if (!result.ok) { setError(result.error || "Could not add your task"); return; }
     applyNote(result.note);
-    setTaskTitle(""); setTaskDescription(""); setTaskDeadline(""); setTaskPriority("Medium"); setTab("tasks");
-    setNotice("Task added. You can edit it any time; your admins are notified of updates.");
+    setTaskTitle(""); setTaskDescription(""); setTaskDeadline(""); setTaskPriority("Medium"); setTab("tasks"); setAddOpen(false);
+    setNotice("Task added.");
   };
   const removeOwnTask = async (task) => {
     if (!selected || !window.confirm(`Remove "${task.title}"?`)) return;
@@ -420,7 +422,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     event.preventDefault();
     if (!taskTitle.trim()) return;
     const saved = await createTasks([newTask(taskTitle.trim(), taskAssignee, { description: taskDescription.trim(), dueDate: taskDeadline ? new Date(taskDeadline).toISOString() : "", priority: taskPriority })]);
-    if (saved) { setTaskTitle(""); setTaskDescription(""); setTaskAssignee(""); setTaskDeadline(""); setTaskPriority("Medium"); }
+    if (saved) { setTaskTitle(""); setTaskDescription(""); setTaskAssignee(""); setTaskDeadline(""); setTaskPriority("Medium"); setAddOpen(false); }
   };
   // A member card's "Next tasks" lines that are not yet action items assigned to that member.
   const unassignedNextTasks = (card) => (card.tasks || []).map((line) => String(line).trim()).filter(Boolean)
@@ -831,20 +833,15 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
           </nav>}
         </header>
 
-        {tab === "tasks" && canManageContent && <form className="mn-add-task" ref={taskFormRef} onSubmit={addTask} aria-label="Add a task">
-          <input required maxLength="300" placeholder="Add a task…" value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} />
-          <MentionField as="textarea" className="mn-add-desc-field" people={mentionPeople} rows="2" maxLength="2000" placeholder="Description (optional)… Type @ to mention someone" value={taskDescription} onChange={(event) => setTaskDescription(event.target.value)} aria-label="Task description" />
-          <select aria-label="Assignee" value={taskAssignee} onChange={(event) => setTaskAssignee(event.target.value)}><option value="">Unassigned</option>{members.filter((member) => member.role !== "Client" && member.status === "active").map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select>
-          <select aria-label="Task priority" value={taskPriority} onChange={(event) => setTaskPriority(event.target.value)}><option>High</option><option>Medium</option><option>Low</option></select>
-          <input aria-label="Deadline" type="datetime-local" value={taskDeadline} onChange={(event) => setTaskDeadline(event.target.value)} />
-          <button className="btn" disabled={busy}>{busy ? "Saving…" : "Add"}</button>
-        </form>}
-        {tab === "tasks" && !canManageContent && <form className="mn-add-task own" onSubmit={addOwnTask} aria-label="Add my task">
-          <input required maxLength="300" placeholder="Add a task for yourself…" value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} />
-          <MentionField as="textarea" className="mn-add-desc-field" people={mentionPeople} rows="2" maxLength="2000" placeholder="Description (optional)… Type @ to mention someone" value={taskDescription} onChange={(event) => setTaskDescription(event.target.value)} aria-label="Task description" />
-          <select aria-label="Task priority" value={taskPriority} onChange={(event) => setTaskPriority(event.target.value)}><option>High</option><option>Medium</option><option>Low</option></select>
-          <input aria-label="Deadline" type="datetime-local" value={taskDeadline} onChange={(event) => setTaskDeadline(event.target.value)} />
-          <button className="btn" disabled={busy}>{busy ? "Saving…" : "Add"}</button>
+        {tab === "tasks" && !addOpen && <button type="button" className="btn mn-add-open" onClick={() => setAddOpen(true)}>+ Add task</button>}
+        {tab === "tasks" && addOpen && <form className={"mn-add-task mn-add-form" + (canManageContent ? "" : " own")} ref={taskFormRef} onSubmit={canManageContent ? addTask : addOwnTask} aria-label="Add a task">
+          <div className="mn-add-head"><b>New task</b><button type="button" className="mn-add-close" onClick={() => setAddOpen(false)} aria-label="Close">×</button></div>
+          <label className="mn-add-full">Title<input autoFocus required maxLength="300" placeholder={canManageContent ? "What needs to be done?" : "What will you work on?"} value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} /></label>
+          <label className="mn-add-full">Description <small>(optional)</small><MentionField as="textarea" people={mentionPeople} rows="3" maxLength="2000" placeholder="Details, links… Type @ to mention someone" value={taskDescription} onChange={(event) => setTaskDescription(event.target.value)} /></label>
+          {canManageContent && <label>Assign to<select value={taskAssignee} onChange={(event) => setTaskAssignee(event.target.value)}><option value="">Unassigned</option>{members.filter((member) => member.role !== "Client" && member.status === "active").map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>}
+          <label>Priority<select value={taskPriority} onChange={(event) => setTaskPriority(event.target.value)}><option>High</option><option>Medium</option><option>Low</option></select></label>
+          <label>Deadline <small>(optional)</small><input type="datetime-local" value={taskDeadline} onChange={(event) => setTaskDeadline(event.target.value)} /></label>
+          <div className="mn-add-actions"><button type="button" className="btn alt" disabled={busy} onClick={() => setAddOpen(false)}>Cancel</button><button className="btn" disabled={busy || !taskTitle.trim()}>{busy ? "Saving…" : "Add task"}</button></div>
         </form>}
 
         {!isTaskList && !!carriedPending.length && tab === "overview" && <div className="mn-carry-alert" role="status">
@@ -885,7 +882,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
                   {unassignedNextTasks(card).length
                     ? <button type="button" className="btn alt" disabled={busy} onClick={() => assignNextTasks(card)}>Assign {unassignedNextTasks(card).length === 1 ? "this next task" : `these ${unassignedNextTasks(card).length} next tasks`} to {card.name}</button>
                     : <small>{(card.tasks || []).some((line) => String(line).trim()) ? `Next tasks are assigned to ${card.name}.` : `Add next tasks above to assign them to ${card.name}.`}</small>}
-                  <button type="button" className="ic" onClick={() => { setTaskAssignee(card.memberId); setTab("tasks"); setTimeout(() => { taskFormRef.current?.querySelector("input")?.focus(); taskFormRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }); }, 50); }}>Add a task</button>
+                  <button type="button" className="ic" onClick={() => { setTaskAssignee(card.memberId); setTab("tasks"); setAddOpen(true); setTimeout(() => { taskFormRef.current?.querySelector("input")?.focus(); taskFormRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }); }, 50); }}>Add a task</button>
                 </div>}
                 </div>}
               </article>;
