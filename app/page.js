@@ -1429,7 +1429,7 @@ export default function Page() {
       let noteId = recordingNoteId;
       let result = { summaryEmailsFailed: 0, taskEmailsFailed: 0, summaryEmailsSent: 0, taskEmailsSent: 0 };
       if (!noteId) {
-        const summary = aiNotesRef.current || generateEnglishKeyPoints(recordingTranscript);
+        const summary = aiNotesRef.current || generateEnglishKeyPoints(recordingTranscript, voiceAttendees);
         const cards = recordingCards.map((card) => ({ ...card, points: card.points || [], tasks: card.tasks || [] }));
         const tasks = cards.flatMap((card) => card.tasks.map((title) => ({
           id: crypto.randomUUID(), title, description: (card.description || "").slice(0, 2000), assigneeId: card.memberId, dueDate: "", status: "Open", comments: [], priority: card.priority || "Medium",
@@ -1931,7 +1931,7 @@ export default function Page() {
                   const transcript = event.target.value;
                   setRecordingTranscript(transcript);
                   if (aiNotesRef.current) return;
-                  const keyPoints = generateEnglishKeyPoints(transcript);
+                  const keyPoints = generateEnglishKeyPoints(transcript, voiceAttendees);
                   const baseNotes = recordingNotesStartRef.current || "";
                   setMeetingDraft(keyPoints ? (baseNotes.trim() ? `${baseNotes.trimEnd()}\n\n` : "") + keyPoints : baseNotes);
                   const suggestions = generateMeetingParticipantCards(transcript, voiceAttendees, selectedMeetingMemberId);
