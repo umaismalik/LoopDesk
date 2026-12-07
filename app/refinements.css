@@ -393,3 +393,13 @@ button,a,select,summary,label,[role=tab],input[type=checkbox],input[type=radio]{
   .mn-add-actions .btn{flex:1}
   .mn-detail>.mn-add-open{justify-self:stretch;width:100%}
 }
+
+/* Recording: "record the online meeting's audio" option */
+.meeting-tab-audio { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card-2); cursor: pointer; }
+.meeting-tab-audio input { margin-top: 3px; width: 16px; height: 16px; flex: none; }
+.meeting-tab-audio span { display: grid; gap: 2px; }
+.meeting-tab-audio b { font-size: 13px; }
+.meeting-tab-audio small { font-size: 12px; color: var(--mut); line-height: 1.4; }
+.meeting-tab-audio-state { margin: 0; font-size: 12px; color: var(--mut); }
+.meeting-tab-audio-state.on { color: var(--ok); font-weight: 600; }
+html[data-theme="dark"] .meeting-tab-audio-state.on { color: #4ade80; }

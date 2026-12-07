@@ -5,6 +5,7 @@ import dynamic from "next/dynamic";
 import { generateEnglishKeyPoints, generateMeetingParticipantCards } from "../lib/local-transcription";
 import { cloudTranscriptionStatus } from "../lib/cloud-transcription";
 import { LiveTranscription, mergeCards } from "../lib/live-transcription";
+import { TabAudioError, canShareTabAudio, captureMeetingAudio } from "../lib/meeting-audio";
 import { deleteSession, listSessions } from "../lib/recording-store";
 import Dashboard from "./dashboard";
 import { disablePush, enablePush, pushState as readPushState, registerWorker, syncPush } from "../lib/push-client";
@@ -467,6 +468,11 @@ export default function Page() {
   const [googleCalendarConnected, setGoogleCalendarConnected] = useState(false);
   const [googleCalendarEmail, setGoogleCalendarEmail] = useState("");
   const [recordingState, setRecordingState] = useState("idle");
+  // Online meetings: also record the meeting tab's audio (the other members' voices), mixed with the mic.
+  const [recordTabAudio, setRecordTabAudio] = useState(() => { try { return localStorage.getItem("rw-tab-audio") !== "0"; } catch { return true; } });
+  const [tabAudioOn, setTabAudioOn] = useState(false);
+  const [tabAudioSupported, setTabAudioSupported] = useState(false);
+  useEffect(() => { setTabAudioSupported(canShareTabAudio()); }, []);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   // Extra spellings of team members' names (per project), so a spoken name opens the right card.
   const [nameAliases, setNameAliases] = useState({});
@@ -516,7 +522,7 @@ export default function Page() {
     clearInterval(recordingTimerRef.current);
     // The recording stays saved in this browser and can be recovered from the Meetings screen.
     liveRecordingRef.current?.stream?.getTracks().forEach((track) => track.stop());
-    recordingStreamRef.current?.getTracks().forEach((track) => track.stop());
+    recordingStreamRef.current?.stop();
   }, []);
 
   // Workspace fields shared by a full load and a silent live refresh. A live refresh never touches the
@@ -1235,10 +1241,13 @@ export default function Page() {
       setMeetingNotice(`English notes ready. Filled ${result.cards.length === 1 ? "the card" : "cards"} for ${result.cards.map((card) => card.name).join(", ")}. Review them, then save: each member is emailed only the tasks assigned to them, with a link to open each task.`);
     }
   };
+  const releaseMeetingAudio = () => { recordingStreamRef.current?.stop(); recordingStreamRef.current = null; setTabAudioOn(false); };
   const finishMeetingRecording = async (notice = "") => {
     const live = liveRecordingRef.current;
     if (!live || live.finishing) return;
     clearInterval(recordingTimerRef.current);
+    // The recorder takes what it has already buffered; the microphone and the shared tab can stop.
+    setTimeout(releaseMeetingAudio, 1500);
     setRecordingState("transcribing");
     if (notice) setMeetingNotice(notice);
     try {
@@ -1281,10 +1290,17 @@ export default function Page() {
       setMeetingVoiceError("Audio recording is not supported by this browser. Use an up-to-date browser such as Chrome or Edge.");
       return;
     }
-    let stream = null;
+    let capture = null;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: { ideal: 1 }, echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
-      recordingStreamRef.current = stream;
+      const withTab = recordTabAudio && tabAudioSupported;
+      capture = await captureMeetingAudio({
+        withTab,
+        onMicLost: () => liveRecordingRef.current?.onMicLost(),
+        onTabEnded: () => { setTabAudioOn(false); setMeetingNotice("The meeting tab stopped being shared, so only the microphone is recording now. To record the other members again, finish this clip and start another."); },
+      });
+      const stream = capture.stream;
+      recordingStreamRef.current = capture;
+      setTabAudioOn(capture.tabShared);
       if (recordingSaved || !recordingClips.length) recordingNotesStartRef.current = meetingDraft;
       manualFocusRef.current = selectedMeetingMemberId;
       beginLiveClip(recordingSaved);
@@ -1296,9 +1312,10 @@ export default function Page() {
       runRecordingClock();
     } catch (error) {
       liveRecordingRef.current = null;
-      stream?.getTracks().forEach((track) => track.stop());
+      capture?.stop();
       recordingStreamRef.current = null;
-      const message = error.name === "NotAllowedError"
+      setTabAudioOn(false);
+      const message = error instanceof TabAudioError ? error.message : error.name === "NotAllowedError"
         ? "Microphone access was blocked. Allow microphone access for this site in your browser's address-bar settings, then try again. If the page is embedded, its host must also grant microphone access."
         : error.name === "NotFoundError"
           ? "No microphone was found. Connect or enable a microphone, then try again."
@@ -2017,7 +2034,12 @@ export default function Page() {
                     {transcriptionInfo?.keyError && me.role === "Admin" && <p className="meeting-transcription-warning">{transcriptionInfo.keyError} Fix it in the hosting settings and redeploy.</p>}
                     {transcriptionInfo?.mode === "device" && !transcriptionInfo.keyError && <p className="meeting-transcription-warning">{me.role === "Admin" ? "Fast cloud transcription is not set up, so this computer transcribes the meeting: slower and less accurate for Urdu. Add GROQ_API_KEY (speech) and ANTHROPIC_API_KEY (notes and cards) in the hosting settings to turn it on." : "Cloud transcription is not set up, so this computer transcribes the meeting (slower). Ask your admin to turn on cloud transcription."}</p>}
                     {transcriptionInfo?.mode === "cloud" && !transcriptionInfo.ai && me.role === "Admin" && <p className="meeting-transcription-warning">AI notes are off: add ANTHROPIC_API_KEY in the hosting settings so Claude writes the notes and member cards.</p>}
-                    {recordingState === "idle" && (!recordingNoteId || recordingSaved) && <button className="btn meeting-record-button" disabled={!["Admin", "Collaborator"].includes(me.role)} onClick={startMeetingRecording}>{hasRecordedVoiceNote ? "Record another clip" : "Start microphone recording"}</button>}
+                    {recordingState === "idle" && (!recordingNoteId || recordingSaved) && tabAudioSupported && <label className="meeting-tab-audio">
+                      <input type="checkbox" checked={recordTabAudio} onChange={(event) => { setRecordTabAudio(event.target.checked); try { localStorage.setItem("rw-tab-audio", event.target.checked ? "1" : "0"); } catch {} }} />
+                      <span><b>Record the online meeting's audio</b><small>For Google Meet: choose the Meet tab and turn on "Also share tab audio". Everyone's voice is recorded clearly, even with headphones.</small></span>
+                    </label>}
+                    {recordingState === "idle" && (!recordingNoteId || recordingSaved) && <button className="btn meeting-record-button" disabled={!["Admin", "Collaborator"].includes(me.role)} onClick={startMeetingRecording}>{hasRecordedVoiceNote ? "Record another clip" : recordTabAudio && tabAudioSupported ? "Start recording (mic + meeting)" : "Start microphone recording"}</button>}
+                    {recordingState !== "idle" && recordingState !== "transcribing" && <p className={"meeting-tab-audio-state" + (tabAudioOn ? " on" : "")}>{tabAudioOn ? "Recording your microphone and the meeting tab (everyone's voice)." : "Recording your microphone only."}</p>}
                     {recordingState === "recording" && <>
                       <button className="btn alt meeting-record-button" onClick={pauseMeetingRecording}>Pause</button>
                       <button className="btn meeting-record-button recording" onClick={stopMeetingRecording}>Finish & transcribe</button>
