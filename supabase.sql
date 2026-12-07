@@ -1547,6 +1547,8 @@ create table if not exists public.chat_messages (
   edited_at bigint,
   updated_at bigint not null default 0
 );
+-- Files shared in chat: [{ id, name, size, type, kind }] (the files themselves are in the "uploads" bucket).
+alter table public.chat_messages add column if not exists attachments jsonb not null default '[]'::jsonb;
 create index if not exists chat_messages_channel_created_idx on public.chat_messages (channel_id, created_at desc);
 create index if not exists chat_messages_channel_updated_idx on public.chat_messages (channel_id, updated_at);
 

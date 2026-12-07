@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import PasswordInput, { EyeIcon } from "../components/PasswordInput";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import { generateEnglishKeyPoints, generateMeetingParticipantCards } from "../lib/local-transcription";
@@ -1637,7 +1638,7 @@ export default function Page() {
               <span className="su-label">Password</span>
               <span className="su-password">
                 <input required type={showSignupPassword ? "text" : "password"} minLength={8} autoComplete="new-password" placeholder="8+ characters" {...S("password")} />
-                <button type="button" onClick={() => setShowSignupPassword((v) => !v)} aria-label={showSignupPassword ? "Hide password" : "Show password"}>{showSignupPassword ? "Hide" : "Show"}</button>
+                <button type="button" onClick={() => setShowSignupPassword((v) => !v)} aria-label={showSignupPassword ? "Hide password" : "Show password"} title={showSignupPassword ? "Hide password" : "Show password"}><EyeIcon open={showSignupPassword} /></button>
               </span>
               <span className={"su-strength s" + passwordScore} aria-live="polite"><i /><i /><i /><i /><em>{["Use a letter and a number", "Weak", "Fair", "Good", "Strong"][passwordScore]}</em></span>
             </label>
@@ -1679,14 +1680,14 @@ export default function Page() {
       {screen === "inviteError" && <><p>We could not open this invitation because the server had a temporary problem. Your invitation is still valid.</p>{inv?.error && <p className="muted">{inv.error}</p>}<div className="acts end"><button className="btn" onClick={() => location.reload()}>Try again</button></div></>}
       {screen === "login" && (<form onSubmit={(e) => { e.preventDefault(); join("login", { id: lf.id, password: lf.password }); }}><h2>Sign in</h2>
         <div className="g"><label className="full">Email or phone number<input required autoComplete="username" {...L("id")} /></label>
-          <label className="full">Password<input required type="password" autoComplete="current-password" {...L("password")} /></label></div>
+          <label className="full">Password<PasswordInput required autoComplete="current-password" {...L("password")} /></label></div>
         <div className="acts end"><button type="button" className="ic" onClick={() => { setMsg(""); setScreen("forgot"); }}>Forgot password?</button><button className="btn" disabled={signInBusy} aria-busy={signInBusy}>{signInBusy ? <><span className="su-spin" />Signing in…</> : "Sign in"}</button></div>
         <div className="signup-cta"><span>New to LoopDesk?</span><button type="button" className="ic" onClick={() => { setMsg(""); setScreen("signup"); }}>Create your company workspace →</button></div></form>)}
       {screen === "forgot" && (<form onSubmit={async (e) => { e.preventDefault(); await api("forgot", { id: lf.id }); setMsg("If an account exists for that email or phone, a reset link has been sent."); }}><h2>Forgot password</h2>
         <div className="g"><label className="full">Email or phone number<input required {...L("id")} /></label></div>
         <div className="acts end"><button type="button" className="ic" onClick={() => { setMsg(""); setScreen("login"); }}>Back to sign in</button><button className="btn">Send reset link</button></div></form>)}
       {screen === "reset" && (<form onSubmit={async (e) => { e.preventDefault(); const r = await api("reset", { token: new URLSearchParams(location.search).get("reset"), password: lf.password }); if (!r.ok) return setMsg(r.error || "Failed"); history.replaceState(null, "", "/"); setLf({ ...lf, password: "" }); setMsg("Password updated. Please sign in."); setScreen("login"); }}><h2>Set a new password</h2>
-        <div className="g"><label className="full">New password (8+ characters, letter and number)<input required type="password" minLength={8} autoComplete="new-password" {...L("password")} /></label></div>
+        <div className="g"><label className="full">New password (8+ characters, letter and number)<PasswordInput required minLength={8} autoComplete="new-password" {...L("password")} /></label></div>
         <div className="acts end"><button className="btn">Update password</button></div></form>)}
       {screen === "setup" && <p>No admin account exists yet. Set ADMIN_EMAIL and ADMIN_PASSWORD in the .env.local file, restart the server, then sign in.</p>}
       {screen === "accept" && inv && (<form onSubmit={acceptInvite}><div className="invite-card">
@@ -1701,9 +1702,9 @@ export default function Page() {
             <dt>Email</dt><dd>{inv.email}</dd>
           </dl>
         </div>
-        <div className="g">{inv.existing ? <label className="full">Enter your existing account password<input required type="password" autoComplete="current-password" value={invPassword} onChange={(e) => setInvPassword(e.target.value)} /></label> : <>
+        <div className="g">{inv.existing ? <label className="full">Enter your existing account password<PasswordInput required autoComplete="current-password" value={invPassword} onChange={(e) => setInvPassword(e.target.value)} /></label> : <>
           <label className="full">Your name<input required {...L("name")} /></label>
-          <label className="full">Create password (8+ characters, letter and number)<input required type="password" minLength={8} autoComplete="new-password" {...L("password")} /></label></>}
+          <label className="full">Create password (8+ characters, letter and number)<PasswordInput required minLength={8} autoComplete="new-password" {...L("password")} /></label></>}
         </div>
         {msg && <p className="err">{msg}</p>}
         <div className="acts end"><button className="btn">{inv.existing ? "Join project" : "Create account and join"}</button></div></form>)}
@@ -2044,9 +2045,9 @@ export default function Page() {
           <div className="panel"><h3>Security</h3>
             {!pwOpen ? <div className="pw-closed"><div><b>Password</b><span>Use a strong password you do not use anywhere else.</span></div><button type="button" className="btn" onClick={() => { setAmsg(""); setAcct({ ...acct, current: "", password: "", confirm: "" }); setPwOpen(true); }}>Change password</button></div>
             : <form className="pw-form" onSubmit={(e) => saveAcct(e, true)}><div className="g">
-              {me.hasPw && <label className="full">Current password<input required type="password" autoComplete="current-password" {...A("current")} /></label>}
-              <label>New password<input required type="password" minLength={8} autoComplete="new-password" {...A("password")} /></label>
-              <label>Confirm new password<input required type="password" minLength={8} autoComplete="new-password" {...A("confirm")} /></label></div>
+              {me.hasPw && <label className="full">Current password<PasswordInput required autoComplete="current-password" {...A("current")} /></label>}
+              <label>New password<PasswordInput required minLength={8} autoComplete="new-password" {...A("password")} /></label>
+              <label>Confirm new password<PasswordInput required minLength={8} autoComplete="new-password" {...A("confirm")} /></label></div>
               <p className="note">8+ characters with at least one letter and one number.</p>
               <div className="acts end"><button type="button" className="btn alt" onClick={() => { setPwOpen(false); setAmsg(""); }}>Cancel</button><button className="btn">Update password</button></div></form>}
             <div className="acts"><button className="btn alt" onClick={async () => { if (confirm("Sign out of all devices?")) { await stopPush(); await api("logoutall", {}, key); clearSession(); location.reload(); } }}>Sign out of all devices</button></div>

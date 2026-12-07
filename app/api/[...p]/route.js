@@ -11,7 +11,7 @@ import { signupRequest } from "../../../lib/signup-api";
 import { cleanSubscription, pushPublicKey, pushToMembers } from "../../../lib/push";
 import { CHILD_KINDS, loadOrgMeta, organizationPath, organizationUsage, removeOrgMeta, saveOrgMeta, tenantSuspended } from "../../../lib/tenant-store";
 import { deleteScope, deletionScope, isPlatformAdmin, platformRequest } from "../../../lib/platform-api";
-import { attachmentError, attachmentKind, descriptionError, taskFileError, taskFileKind } from "../../../lib/limits";
+import { fileSignatureOk, attachmentError, attachmentKind, descriptionError, taskFileError, taskFileKind } from "../../../lib/limits";
 import { publicErrorMessage } from "../../../lib/http-error";
 import { verifyPassword } from "../../../lib/passwords";
 import { deliverDocutectOutbox, docutectEventsForEdit, docutectProjectId, docutectWebhook, keepDocutectFields, queueDocutectEvents, replyToDocutectCustomer } from "../../../lib/docutect-sync";
@@ -246,24 +246,6 @@ const projectManagers = (d, project, exceptId) => project.members
   .filter((entry) => ["Admin", "Collaborator"].includes(entry.role) && entry.status !== "disabled")
   .map((entry) => d.members.find((member) => member.id === entry.memberId && member.status !== "disabled"))
   .filter((member) => member && member.id !== exceptId);
-// Magic-byte check so a renamed file cannot pass as an allowed format. Text formats have no signature.
-const fileSignatureOk = (name, buf) => {
-  const ext = String(name || "").toLowerCase().split(".").pop();
-  const hex = buf.subarray(0, 12).toString("hex");
-  const ascii = buf.subarray(0, 12).toString("latin1");
-  if (["jpg", "jpeg"].includes(ext)) return hex.startsWith("ffd8ff");
-  if (ext === "png") return hex.startsWith("89504e470d0a1a0a");
-  if (ext === "gif") return ascii.startsWith("GIF87a") || ascii.startsWith("GIF89a");
-  if (ext === "webp") return ascii.startsWith("RIFF") && ascii.slice(8, 12) === "WEBP";
-  if (ext === "pdf") return ascii.startsWith("%PDF");
-  if (["docx", "xlsx", "pptx"].includes(ext)) return hex.startsWith("504b0304");
-  if (["doc", "xls", "ppt"].includes(ext)) return hex.startsWith("d0cf11e0a1b11ae1");
-  if (["txt", "csv"].includes(ext)) return !buf.subarray(0, 4096).includes(0);
-  if (["mp4", "m4v", "mov"].includes(ext)) return ["ftyp", "moov", "mdat", "wide", "free", "skip", "pnot"].includes(ascii.slice(4, 8));
-  if (ext === "webm") return hex.startsWith("1a45dfa3");
-  if (ext === "ogv") return ascii.startsWith("OggS");
-  return false;
-};
 // Teammates written as "@Full Name" in a text (a name followed by a letter or digit is not a match).
 const mentionedIn = (text, people) => {
   const value = String(text || "").toLowerCase();

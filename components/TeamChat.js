@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { TASK_FILE_ACCEPT, taskFileError, taskFileKind } from "../lib/limits";
 
 // Team communication for a project: public and private channels plus direct messages, shown as
 // chat bubbles (your messages on the right, everyone else's on the left). The open conversation polls
@@ -34,6 +35,25 @@ const parseBody = (body) => {
   const match = String(body || "").match(REPLY_RE);
   return match ? { replyId: match[1], text: body.slice(match[0].length) } : { replyId: "", text: String(body || "") };
 };
+const CLIP = "M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48";
+const DOC = "M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8zM14 2v6h6M8 13h8M8 17h5";
+const PLAY = "M8 5v14l11-7z";
+const fileSize = (bytes) => bytes >= 1048576 ? `${(bytes / 1048576).toFixed(bytes >= 10485760 ? 0 : 1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+// A file in a message: pictures show a preview, videos a play button, documents an icon.
+function ChatFile({ file, getUrl, onOpen }) {
+  const [thumb, setThumb] = useState("");
+  useEffect(() => {
+    let active = true;
+    if (file.kind === "image") getUrl(file).then((url) => { if (active && url) setThumb(url); });
+    return () => { active = false; };
+  }, [file.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  return <button type="button" className={"chat-file " + (file.kind || "document")} onClick={() => onOpen(file)} title={file.kind === "document" ? "Open in a new tab" : "Open"}>
+    {file.kind === "image" ? <span className="chat-file-media">{thumb ? <img src={thumb} alt={file.name} loading="lazy" /> : <span className="chat-file-wait" />}</span>
+      : file.kind === "video" ? <span className="chat-file-media video"><span className="chat-file-play"><Svg d={PLAY} size={20} /></span></span>
+        : <span className="chat-file-icon"><Svg d={DOC} size={22} /></span>}
+    <span className="chat-file-name"><b>{file.name}</b><small>{fileSize(file.size || 0)}</small></span>
+  </button>;
+}
 const Svg = ({ d, size = 16 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
 
 // Instant start: the channel list and recent messages are kept in memory while the app is open (so
@@ -75,6 +95,10 @@ export default function TeamChat({ projectId, keyValue, me, members, projectName
   hasOlderRef.current = hasOlder;
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [draft, setDraft] = useState("");
+  // Files being attached to the next message: uploaded straight to storage as soon as they are picked.
+  const [uploads, setUploads] = useState([]);
+  const [viewer, setViewer] = useState(null);
+  const fileInputRef = useRef(null);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const [setupNeeded, setSetupNeeded] = useState(false);
@@ -298,8 +322,61 @@ export default function TeamChat({ projectId, keyValue, me, members, projectName
 
   // The message appears in the chat immediately (with a clock icon) and is confirmed when the server
   // answers; if sending fails it is marked so it can be retried. Several messages can be sent quickly.
+  const attachFiles = async (list) => {
+    if (!active) return;
+    const picked = [...(list || [])].slice(0, Math.max(0, 10 - uploads.length));
+    for (const file of picked) {
+      const key = Math.random().toString(36).slice(2);
+      const problem = taskFileError({ name: file.name, size: file.size, type: file.type });
+      setUploads((items) => [...items, { key, name: file.name, size: file.size, type: file.type, kind: taskFileKind(file.name), progress: 0, error: problem, fileId: "" }]);
+      if (problem) continue;
+      const update = (changes) => setUploads((items) => items.map((item) => item.key === key ? { ...item, ...changes } : item));
+      const start = await call("", { action: "file-start", channelId: active.id, name: file.name, size: file.size, type: file.type });
+      if (!start.ok) { update({ error: start.error || "Could not upload" }); continue; }
+      const failed = await new Promise((resolve) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("PUT", start.uploadUrl);
+        xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+        xhr.setRequestHeader("x-upsert", "false");
+        xhr.upload.onprogress = (event) => { if (event.lengthComputable) update({ progress: Math.round((event.loaded / event.total) * 100) }); };
+        xhr.onload = () => resolve(xhr.status >= 200 && xhr.status < 300 ? "" : xhr.status === 413 ? "Larger than storage allows" : "Upload failed");
+        xhr.onerror = () => resolve("Upload failed");
+        xhr.send(file);
+      });
+      update(failed ? { error: failed } : { progress: 100, fileId: start.fileId });
+    }
+  };
+  const uploading = uploads.some((item) => !item.error && !item.fileId);
+  const readyFiles = uploads.filter((item) => item.fileId && !item.error);
+  const fileLinks = useRef(new Map());
+  const fileUrl = async (file) => {
+    if (fileLinks.current.has(file.id)) return fileLinks.current.get(file.id);
+    const result = await call(`channel=${encodeURIComponent(activeId)}&file=${encodeURIComponent(file.id)}`);
+    if (!result.ok || !result.url) return "";
+    fileLinks.current.set(file.id, result.url);
+    return result.url;
+  };
+  const openFile = async (file) => {
+    if (file.kind === "image" || file.kind === "video") {
+      setViewer({ file, url: "" });
+      const url = await fileUrl(file);
+      if (!url) { setViewer(null); setError("Could not open the file"); return; }
+      setViewer((current) => current?.file.id === file.id ? { file, url } : current);
+      return;
+    }
+    const tab = window.open("", "_blank");
+    const url = await fileUrl(file);
+    if (url && tab) tab.location.href = url; else { tab?.close(); setError("Could not open the file"); }
+  };
+  useEffect(() => {
+    if (!viewer) return undefined;
+    const close = (event) => { if (event.key === "Escape") setViewer(null); };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [viewer]);
+  useEffect(() => { setUploads([]); }, [activeId]);
   const deliver = async (temp) => {
-    const result = await call("", { action: "send", channelId: temp.channelId, body: temp.body });
+    const result = await call("", { action: "send", channelId: temp.channelId, body: temp.body, files: temp.files || [] });
     setMessages((list) => list.filter((m) => m.id !== temp.id || !result.ok).map((m) => m.id === temp.id ? { ...m, failed: true } : m));
     if (!result.ok) { setError(result.error || "Message not sent. Tap “Retry” on the message."); return; }
     merge([result.message]);
@@ -307,10 +384,11 @@ export default function TeamChat({ projectId, keyValue, me, members, projectName
   };
   const send = () => {
     const text = draft.trim();
-    if (!text || !active) return;
+    if ((!text && !readyFiles.length) || !active || uploading) return;
     const body = (replyTo ? `[[reply:${replyTo.id}]]\n` : "") + text;
-    const temp = { id: "tmp-" + Date.now() + Math.random().toString(36).slice(2, 6), channelId: active.id, authorId: me.id, body, reactions: {}, createdAt: Math.max(Date.now(), (messagesRef.current.at(-1)?.createdAt || 0) + 1), editedAt: null, deleted: false, pending: true };
-    setError(""); setDraft(""); setMention(null); setReplyTo(null); setEmojiOpen(false); stickRef.current = true; setNewBelow(0);
+    const files = readyFiles.map((item) => ({ fileId: item.fileId, name: item.name, type: item.type }));
+    const temp = { id: "tmp-" + Date.now() + Math.random().toString(36).slice(2, 6), channelId: active.id, authorId: me.id, body, files, attachments: readyFiles.map((item) => ({ id: item.fileId, name: item.name, size: item.size, type: item.type, kind: item.kind })), reactions: {}, createdAt: Math.max(Date.now(), (messagesRef.current.at(-1)?.createdAt || 0) + 1), editedAt: null, deleted: false, pending: true };
+    setError(""); setDraft(""); setUploads([]); setMention(null); setReplyTo(null); setEmojiOpen(false); stickRef.current = true; setNewBelow(0);
     setMessages((list) => [...list, temp]);
     composerRef.current?.focus();
     deliver(temp);
@@ -574,7 +652,10 @@ export default function TeamChat({ projectId, keyValue, me, members, projectName
                         <textarea autoFocus rows={Math.min(8, editing.body.split("\n").length + 1)} value={editing.body} onChange={(e) => setEditing({ ...editing, body: e.target.value })} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); saveEdit(); } if (e.key === "Escape") setEditing(null); }} />
                         <div><button type="button" className="btn alt" onClick={() => setEditing(null)}>Cancel</button><button type="button" className="btn" onClick={saveEdit}>Save</button></div>
                       </div>
-                      : <p className="bubble-text">{renderBody(text, messageSearch.trim())}</p>}
+                      : <>
+                        {!!(m.attachments || []).length && <div className={"chat-files" + (m.attachments.length > 1 ? " many" : "")}>{m.attachments.map((file) => <ChatFile key={file.id} file={file} getUrl={m.pending ? async () => "" : fileUrl} onOpen={m.pending ? () => {} : openFile} />)}</div>}
+                        {text && <p className="bubble-text">{renderBody(text, messageSearch.trim())}</p>}
+                      </>}
                     <span className="bubble-meta">{isSaved && <span title="Saved">★</span>}{m.editedAt && !m.deleted && <span>edited</span>}<time dateTime={new Date(m.createdAt).toISOString()} title={new Date(m.createdAt).toLocaleString("en-GB")}>{timeOf(m.createdAt)}</time>{mine && !m.deleted && (m.failed ? <button type="button" className="bubble-retry" onClick={() => retry(m)}>⚠ Retry</button> : m.pending ? <span className="bubble-clock" title="Sending…">🕓</span> : (readersOf(m).length
                       ? <span className="bubble-read" title={"Seen by " + readersOf(m).map((r) => nameOf(r.memberId)).join(", ")}>✓✓</span>
                       : <span className="bubble-tick" title="Sent · not read yet">✓✓</span>))}</span>
@@ -617,15 +698,37 @@ export default function TeamChat({ projectId, keyValue, me, members, projectName
               <button type="button" title="Bold" onClick={() => wrapSelection("**")}><b>B</b></button>
               <button type="button" title="Code" onClick={() => wrapSelection("`")}><code>{"</>"}</code></button>
               <button type="button" title="Mention someone" onClick={() => { setDraft((d) => d + (d && !d.endsWith(" ") ? " @" : "@")); composerRef.current?.focus(); }}>@</button>
+              <button type="button" title="Attach files (pictures, videos, documents up to 400 MB)" aria-label="Attach files" onClick={() => fileInputRef.current?.click()}><Svg d={CLIP} size={15} /></button>
+              <input ref={fileInputRef} type="file" multiple hidden accept={TASK_FILE_ACCEPT} onChange={(event) => { attachFiles(event.target.files); event.target.value = ""; }} />
             </div>
-            <textarea ref={composerRef} rows={Math.min(6, Math.max(1, draft.split("\n").length))} maxLength={4000} placeholder={`Message ${active.kind === "dm" ? titleOf(active) : "#" + active.name}`} value={draft} onChange={onDraftChange} onKeyDown={onComposerKey} />
-            <button type="button" className="chat-send" disabled={!draft.trim()} onClick={send} aria-label="Send message"><Svg d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z" size={16} /></button>
+            {!!uploads.length && <div className="chat-uploads">{uploads.map((item) => <div key={item.key} className={"chat-upload" + (item.error ? " bad" : item.fileId ? " done" : "")}>
+              <Svg d={item.kind === "document" || !item.kind ? DOC : item.kind === "video" ? PLAY : CLIP} size={14} />
+              <span><b>{item.name}</b><small>{item.error || (item.fileId ? fileSize(item.size) : `Uploading… ${item.progress}%`)}</small></span>
+              {!item.error && !item.fileId && <i style={{ width: `${item.progress}%` }} />}
+              <button type="button" aria-label={`Remove ${item.name}`} onClick={() => setUploads((items) => items.filter((entry) => entry.key !== item.key))}>×</button>
+            </div>)}</div>}
+            <textarea ref={composerRef} rows={Math.min(6, Math.max(1, draft.split("\n").length))} maxLength={4000} placeholder={`Message ${active.kind === "dm" ? titleOf(active) : "#" + active.name}`} value={draft} onChange={onDraftChange} onKeyDown={onComposerKey} onPaste={(event) => { const files = [...(event.clipboardData?.files || [])]; if (files.length) { event.preventDefault(); attachFiles(files); } }} />
+            <button type="button" className="chat-send" disabled={(!draft.trim() && !readyFiles.length) || uploading} title={uploading ? "Wait for the files to finish uploading" : undefined} onClick={send} aria-label="Send message"><Svg d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z" size={16} /></button>
           </> : <p className="chat-readonly">Only admins and collaborators can post in #announcements.</p>}
         </div>
-        <p className="chat-hint"><b>Enter</b> to send · <b>Shift + Enter</b> new line · <b>@</b> to mention · hover a message to reply, react or save · <b>ISS-01</b> becomes a link</p>
+        <p className="chat-hint"><b>Enter</b> to send · <b>Shift + Enter</b> new line · <b>@</b> to mention · <b>📎</b> or paste to share files · hover a message to reply, react or save · <b>ISS-01</b> becomes a link</p>
       </> : <div className="chat-welcome center"><h3>Select a conversation</h3><p>Pick a channel or a teammate on the left.</p></div>}
     </div>
 
+    {viewer && <div className="ov mn-viewer" onClick={() => setViewer(null)} role="dialog" aria-modal="true" aria-label={viewer.file.name}>
+      <div className="mn-viewer-box" onClick={(event) => event.stopPropagation()}>
+        <header>
+          <b title={viewer.file.name}>{viewer.file.name}</b>
+          {viewer.url && <a className="btn alt" href={viewer.url} target="_blank" rel="noreferrer" download={viewer.file.name}>Download</a>}
+          <button type="button" className="mn-viewer-close" onClick={() => setViewer(null)} aria-label="Close">×</button>
+        </header>
+        <div className="mn-viewer-body">
+          {!viewer.url && <span className="mn-tile-wait big" aria-label="Loading" />}
+          {viewer.url && viewer.file.kind === "image" && <img src={viewer.url} alt={viewer.file.name} />}
+          {viewer.url && viewer.file.kind === "video" && <video src={viewer.url} controls autoPlay playsInline preload="metadata">Your browser cannot play this video. Use Download.</video>}
+        </div>
+      </div>
+    </div>}
     {modal?.type === "channel" && <div className="ov" onClick={() => setModal(null)}><form className="modal chat-modal" onClick={(e) => e.stopPropagation()} onSubmit={submitChannel}>
       <h2>Create a channel</h2>
       <p className="note">Channels are where the team talks about a topic — a feature, a release, a client.</p>

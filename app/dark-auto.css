@@ -234,3 +234,4 @@ html[data-theme="dark"] .pill.rDesignerMultimedia{background:hsl(326 42% 17%);co
 html[data-theme="dark"] .pill.rDevOpsDeveloper{background:hsl(204 42% 17%);color:hsl(201 85% 73%)}
 html[data-theme="dark"] .pill.rUIUXDesigner{background:hsl(269 42% 17%);color:hsl(273 67% 68%)}
 html[data-theme="dark"] .pill.rContentWriter{background:hsl(80 42% 17%);color:hsl(86 69% 77%)}
+html[data-theme="dark"][data-theme="dark"] .meeting-tab-audio-state.on{color:hsl(142 69% 68%)}

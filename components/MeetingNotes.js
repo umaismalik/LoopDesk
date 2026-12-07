@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useCallback, useEffect, useRef, useState } from "react";
 import MonthlyTaskReport from "./MonthlyTaskReport";
 import MentionField, { MentionText } from "./MentionField";
 import { TASK_FILE_ACCEPT, taskFileError, taskFileKind } from "../lib/limits";
@@ -64,6 +64,23 @@ const toggled = (set, id) => { const next = new Set(set); if (next.has(id)) next
 const PLAY = "M8 5v14l11-7z";
 const DOC = "M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8zM14 2v6h6M8 13h8M8 17h5";
 // One attachment: a picture shows a preview, a video a play button, a document its name. Clicking opens it.
+/**
+ * A task title: wraps onto more lines as it gets longer and can be dragged taller (bottom-right corner).
+ * Enter submits the form (or leaves the field); titles stay one paragraph.
+ */
+function TitleField({ value, onChange, className = "", ...rest }) {
+  const ref = useRef(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = el.scrollHeight + 2 + "px";
+  }, [value]);
+  return <textarea ref={ref} rows={1} {...rest} className={"mn-grow " + className} value={value}
+    onChange={(event) => { event.target.value = event.target.value.replace(/\s*\n+\s*/g, " "); onChange(event); }}
+    onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); if (event.currentTarget.form) event.currentTarget.form.requestSubmit(); else event.currentTarget.blur(); } }} />;
+}
+
 function FileTile({ file, kind, getUrl, onOpen }) {
   const [thumb, setThumb] = useState("");
   useEffect(() => {
@@ -748,7 +765,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     {quickOpen && <div className="ov" onClick={() => !busy && setQuickOpen(false)}>
       <form className="modal project-modal mn-quick" onClick={(event) => event.stopPropagation()} onSubmit={addQuickTask} aria-label="New task">
         <h2>New task <small className="mn-quick-week">{weekTitle(weekStart)}</small></h2>
-        <label>Task<input autoFocus required maxLength="300" value={quick.title} onChange={(event) => setQuick({ ...quick, title: event.target.value })} placeholder="What needs to be done?" /></label>
+        <label>Task<TitleField autoFocus required maxLength="300" value={quick.title} onChange={(event) => setQuick({ ...quick, title: event.target.value })} placeholder="What needs to be done?" /></label>
         {canManageContent && <label>For<select value={quick.assigneeId || ""} onChange={(event) => setQuick({ ...quick, assigneeId: event.target.value })}>
           {activeTeam.map((member) => <option key={member.id} value={member.id}>{member.id === me?.id ? `${member.name} (me)` : member.name}</option>)}
         </select></label>}
@@ -836,7 +853,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
         {tab === "tasks" && !addOpen && <button type="button" className="btn mn-add-open" onClick={() => setAddOpen(true)}>+ Add task</button>}
         {tab === "tasks" && addOpen && <form className={"mn-add-task mn-add-form" + (canManageContent ? "" : " own")} ref={taskFormRef} onSubmit={canManageContent ? addTask : addOwnTask} aria-label="Add a task">
           <div className="mn-add-head"><b>New task</b><button type="button" className="mn-add-close" onClick={() => setAddOpen(false)} aria-label="Close">×</button></div>
-          <label className="mn-add-full">Title<input autoFocus required maxLength="300" placeholder={canManageContent ? "What needs to be done?" : "What will you work on?"} value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} /></label>
+          <label className="mn-add-full">Title<TitleField autoFocus required maxLength="300" placeholder={canManageContent ? "What needs to be done?" : "What will you work on?"} value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} /></label>
           <label className="mn-add-full">Description <small>(optional)</small><MentionField as="textarea" people={mentionPeople} rows="3" maxLength="2000" placeholder="Details, links… Type @ to mention someone" value={taskDescription} onChange={(event) => setTaskDescription(event.target.value)} /></label>
           {canManageContent && <label>Assign to<select value={taskAssignee} onChange={(event) => setTaskAssignee(event.target.value)}><option value="">Unassigned</option>{members.filter((member) => member.role !== "Client" && member.status === "active").map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>}
           <label>Priority<select value={taskPriority} onChange={(event) => setTaskPriority(event.target.value)}><option>High</option><option>Medium</option><option>Low</option></select></label>
@@ -935,7 +952,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
               const updateTask = (changes) => setSelected({ ...selected, tasks: selected.tasks.map((item) => item.id === task.id ? { ...item, ...changes } : item) });
               return <article id={"mn-task-" + task.id} className={"mn-task st-" + String(task.status || "Open").replace(" ", "") + (isOverdue(task) ? " overdue" : "") + (highlightTask === task.id ? " highlight" : "")} key={task.id}>
               <div className="mn-task-top">
-                {editable ? <input className="mn-task-title" aria-label="Task title" maxLength="300" value={task.title} onChange={(event) => updateTask({ title: event.target.value })} /> : <p className="mn-task-title">{task.title}</p>}
+                {editable ? <TitleField className="mn-task-title" aria-label="Task title" maxLength="300" value={task.title} onChange={(event) => updateTask({ title: event.target.value })} /> : <p className="mn-task-title">{task.title}</p>}
                 <span className={"pill " + (task.priority || "Medium")}>{task.priority || "Medium"}</span>
                 <span className="mn-task-tools">
                   {editable && <button type="button" className={"mn-icon-btn" + (panel === "edit" ? " on" : "")} title="Edit details" aria-label="Edit details" aria-expanded={panel === "edit"} onClick={() => toggleTaskPanel(task.id, "edit")}><Icon d={EDIT} /><span className="mn-icon-text">Edit</span></button>}

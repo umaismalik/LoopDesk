@@ -415,3 +415,48 @@ html[data-theme="dark"] .meeting-tab-audio-state.on { color: #4ade80; }
 .meeting-suggested-row button.ok:hover { background: var(--ok-soft); border-color: var(--ok); }
 .meeting-suggested-row button.no { color: var(--bad); }
 .meeting-suggested-row button.no:hover { background: var(--bad-soft); border-color: var(--bad); }
+
+/* Team chat: files in messages and in the composer */
+.chat-files{display:grid;gap:6px;margin:2px 0 4px;max-width:320px}
+.chat-files.many{grid-template-columns:repeat(2,minmax(0,1fr))}
+.chat-file{display:grid;gap:0;padding:0;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);cursor:pointer;overflow:hidden;text-align:left;font:inherit}
+.chat-file:hover{border-color:var(--pri)}
+.chat-file.document{grid-template-columns:auto 1fr;align-items:center;gap:8px;padding:8px 10px}
+.chat-file-media{display:grid;place-items:center;aspect-ratio:4/3;background:var(--card-2);overflow:hidden}
+.chat-file-media img{width:100%;height:100%;object-fit:cover}
+.chat-file-media.video{background:#0f172a;color:#fff}
+.chat-file-play{display:grid;place-items:center;width:40px;height:40px;border-radius:50%;background:rgba(255,255,255,.2);padding-left:3px}
+.chat-file-icon{display:grid;place-items:center;width:36px;height:36px;border-radius:8px;background:var(--pri-soft);color:var(--pri)}
+.chat-file-name{display:grid;min-width:0;padding:6px 8px}
+.chat-file.document .chat-file-name{padding:0}
+.chat-file-name b{font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-file-name small{font-size:11px;color:var(--mut)}
+.chat-file-wait{width:20px;height:20px;border-radius:50%;border:2px solid var(--line-2);border-top-color:var(--pri);animation:mn-spin .8s linear infinite}
+.chat-uploads{display:flex;flex-wrap:wrap;gap:6px;width:100%;padding:6px 0}
+.chat-upload{position:relative;display:flex;align-items:center;gap:6px;max-width:240px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--card-2);overflow:hidden;font-size:12px}
+.chat-upload span{display:grid;min-width:0}
+.chat-upload b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-upload small{color:var(--mut)}
+.chat-upload.bad{border-color:var(--bad);background:var(--bad-soft)}
+.chat-upload.bad small{color:var(--bad)}
+.chat-upload.done small{color:var(--ok)}
+.chat-upload i{position:absolute;left:0;bottom:0;height:3px;background:var(--pri);transition:width .2s}
+.chat-upload button{flex:none;border:0;background:none;color:var(--mut);font-size:16px;cursor:pointer;line-height:1}
+@media (max-width:560px){.chat-files{max-width:240px}}
+.chat-uploads{grid-column:1/-1}
+
+/* Password fields: eye button to show or hide the password */
+.pw-field{position:relative;display:block;width:100%}
+.pw-field>input{width:100%;padding-right:44px!important}
+.pw-eye{position:absolute;right:6px;top:50%;transform:translateY(-50%);display:grid;place-items:center;width:32px;height:32px;padding:0;border:0;border-radius:8px;background:none;color:var(--mut);cursor:pointer}
+.pw-eye:hover{color:var(--ink);background:var(--card-2)}
+.pw-eye:focus-visible{outline:2px solid var(--pri);outline-offset:1px}
+.su-password button svg{display:block}
+
+/* Meeting Notes: task titles wrap, grow with the text and can be dragged taller */
+textarea.mn-grow{display:block;width:100%;min-height:40px;resize:vertical;overflow:hidden;line-height:1.45;font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}
+textarea.mn-task-title{min-height:32px;font-weight:700;font-size:14px;color:var(--ink);border:1px solid transparent!important;background:transparent!important;padding:3px 6px;margin:-3px -6px;border-radius:6px;box-shadow:none}
+textarea.mn-task-title:hover{border-color:var(--line-2)!important}
+textarea.mn-task-title:focus{border-color:var(--pri)!important;background:var(--card)!important}
+.mn-task.st-Completed textarea.mn-task-title{text-decoration:line-through;color:var(--mut)}
+@media (max-width:640px){textarea.mn-grow{font-size:16px}}
