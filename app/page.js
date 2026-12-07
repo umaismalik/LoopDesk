@@ -116,15 +116,22 @@ const mergeVoiceCards = (existing, incoming) => {
   const cards = new Map(existing.map((card) => [card.memberId, card]));
   incoming.forEach((card) => {
     const previous = cards.get(card.memberId);
+    const tasks = [...new Set([...(previous?.tasks || []), ...(card.tasks || [])])].slice(0, 20);
+    const dismissed = [...new Set([...(previous?.dismissed || []), ...(card.dismissed || [])])];
     cards.set(card.memberId, {
       ...previous, ...card,
       points: [...new Set([...(previous?.points || []), ...(card.points || [])])].slice(0, 20),
-      tasks: [...new Set([...(previous?.tasks || []), ...(card.tasks || [])])].slice(0, 20),
+      tasks,
+      // Tasks heard in the recording wait here until the lead approves (✓) or dismisses (✕) each one.
+      suggested: [...new Set([...(previous?.suggested || []), ...(card.suggested || [])])].filter((line) => line.trim() && !tasks.includes(line) && !dismissed.includes(line)).slice(0, 20),
+      dismissed,
       priority: card.priority || previous?.priority || "Medium",
     });
   });
   return [...cards.values()];
 };
+// Cards from a recording: their tasks are only suggestions until the lead approves them.
+const asSuggested = (cards) => cards.map((card) => ({ ...card, suggested: card.tasks || [], tasks: [] }));
 let jitsiApiScriptPromise;
 function JitsiMeetingEmbed({ roomUrl, title }) {
   const containerRef = useRef(null);
@@ -1122,10 +1129,20 @@ export default function Page() {
   };
   const saveMeetingNotes = async () => {
     if (!meetingSelected || !canEditMeetingContent) return;
+    const pending = participantSummaries.reduce((count, card) => count + (card.suggested || []).length, 0);
+    if (pending && !confirm(`${pending} suggested task${pending === 1 ? " is" : "s are"} not approved yet and will not be created. Save anyway?`)) return;
     setMeetingError(""); setMeetingNotice(""); setMeetingBusy(true);
     try {
-      const r = await api("meetings", { action: "notes", id: meetingSelected.id, occurrenceDate: meetingSelected.occurrenceDate, notes: meetingDraft, participantSummaries }, key, projectId);
+      const cards = participantSummaries.map(({ suggested, dismissed, ...card }) => card);
+      const transcript = recordingClips.length && !recordingSaved ? recordingTranscript.trim() : "";
+      const r = await api("meetings", { action: "notes", id: meetingSelected.id, occurrenceDate: meetingSelected.occurrenceDate, notes: meetingDraft, participantSummaries: cards, transcript }, key, projectId);
       if (!r.ok) { setMeetingError(r.error || "Could not save meeting notes"); return; }
+      if (recordingClips.length && !recordingSaved) {
+        recordingClips.forEach((clip) => deleteSession(clip.id));
+        recordingNotesStartRef.current = null;
+        setRecordingSaved(true);
+      }
+      setParticipantSummaries((items) => items.map((card) => ({ ...card, suggested: [], dismissed: [] })));
       const saved = { ...meetingSelected, notes: meetingDraft, participantSummaries };
       setMeetingSelected(saved);
       setMeetings((items) => items.map((item) => item.id === saved.id && item.occurrenceDate === saved.occurrenceDate ? saved : item));
@@ -1196,13 +1213,14 @@ export default function Page() {
   const applyLiveView = useCallback((view) => {
     const applied = liveAppliedRef.current;
     const previousCards = applied.cards, previousNotes = applied.notes;
-    applied.cards = view.cards; applied.notes = view.notes;
+    const viewCards = asSuggested(view.cards);
+    applied.cards = viewCards; applied.notes = view.notes;
     setRecordingTranscript([applied.transcriptBase, view.transcript].filter(Boolean).join("\n\n"));
     setRecordingCards(mergeCards([applied.cardsBase, view.cards]));
     setParticipantSummaries((items) => mergeVoiceCards(items.map((card) => {
       const old = previousCards.find((item) => item.memberId === card.memberId);
-      return old ? { ...card, points: (card.points || []).filter((line) => !old.points.includes(line)), tasks: (card.tasks || []).filter((line) => !old.tasks.includes(line)) } : card;
-    }), view.cards.map((card) => ({ ...card, priority: card.priority || "Medium" }))));
+      return old ? { ...card, points: (card.points || []).filter((line) => !old.points.includes(line)), suggested: (card.suggested || []).filter((line) => !old.suggested.includes(line)) } : card;
+    }), viewCards.map((card) => ({ ...card, priority: card.priority || "Medium" }))));
     setMeetingDraft((draft) => {
       const base = previousNotes && draft.includes(previousNotes) ? draft.replace(previousNotes, "").replace(/\n{3,}/g, "\n\n").trim() : draft.trimEnd();
       return view.notes ? `${base ? `${base}\n\n` : ""}${view.notes}` : base;
@@ -1439,52 +1457,6 @@ export default function Page() {
     setMeetingError("");
     setMeetingNotice("Unsaved recording notes were discarded. You can start a new recording.");
   };
-  const saveRecordingAsNote = async () => {
-    if (!meetingSelected || !canEditMeetingContent || !recordingTranscript.trim()) return;
-    setMeetingError(""); setMeetingNotice(""); setMeetingBusy(true);
-    try {
-      let noteId = recordingNoteId;
-      let result = { summaryEmailsFailed: 0, taskEmailsFailed: 0, summaryEmailsSent: 0, taskEmailsSent: 0 };
-      if (!noteId) {
-        const summary = aiNotesRef.current || generateEnglishKeyPoints(recordingTranscript, voiceAttendees);
-        const cards = recordingCards.map((card) => ({ ...card, points: card.points || [], tasks: card.tasks || [] }));
-        const tasks = cards.flatMap((card) => card.tasks.map((title) => ({
-          id: crypto.randomUUID(), title, description: (card.description || "").slice(0, 2000), assigneeId: card.memberId, dueDate: "", status: "Open", comments: [], priority: card.priority || "Medium",
-        })));
-        result = await api("meeting-notes", {
-          action: "create", meetingId: meetingSelected.id, date: meetingSelected.occurrenceDate || meetingSelected.date,
-          title: meetingSelected.title + " · recording notes", summary, transcript: recordingTranscript,
-          participantSummaries: cards, tasks,
-        }, key, projectId);
-        if (!result.ok) { setMeetingError(result.error || "Could not save recording notes"); return; }
-        noteId = result.note.id;
-        setRecordingNoteId(noteId);
-      }
-      // Each clip is kept as files of up to 10 minutes, uploaded one after another.
-      const files = recordingClips.flatMap((clip) => clip.audioFiles);
-      for (const [clipIndex, file] of files.entries()) {
-        const formData = new FormData();
-        formData.append("noteId", noteId);
-        formData.append("clipIndex", String(clipIndex));
-        formData.append("file", file, `meeting-recording-${clipIndex + 1}.${file.type.includes("ogg") ? "ogg" : file.type.includes("mp4") ? "mp4" : "webm"}`);
-        const upload = await api("meeting-recording", formData, key, projectId);
-        if (!upload.ok) {
-          setMeetingNotice(`Notes saved, but recording part ${clipIndex + 1} of ${files.length} could not be uploaded: ` + (upload.error || "Unknown error") + ". Press Save again to retry.");
-          return;
-        }
-      }
-      recordingClips.forEach((clip) => deleteSession(clip.id));
-      setRecordingSaved(true);
-      const emailFailures = (result.summaryEmailsFailed || 0) + (result.taskEmailsFailed || 0);
-      if (emailFailures) {
-        setMeetingError(`Recording notes saved, but ${emailFailures} member summary or task assignment email(s) failed. ${result.emailErrors?.[0] || "Check the configured email provider."}`);
-      } else {
-        const sent = (result.summaryEmailsSent || 0) + (result.taskEmailsSent || 0);
-        setMeetingNotice(`Recording notes saved as one monthly entry with ${recordingClips.length} clip(s).${sent ? ` Member summary or task emails sent: ${sent}.` : " No member-specific email was generated."}`);
-      }
-    } catch (error) { setMeetingError(error.message || "Could not save recording notes"); }
-    finally { setMeetingBusy(false); }
-  };
   const createProject = async (e) => {
     e.preventDefault();
     const r = await api("project", { name: projectName, organizationId: projectOrganizationId || activeOrganization?.id }, key, projectId);
@@ -1589,12 +1561,6 @@ export default function Page() {
     setSelectedMeetingMemberId(memberId);
     setMeetingCardView("selected");
     manualFocusRef.current = memberId;
-  };
-  const updateRecordingCard = (card, changes) => {
-    const updated = { ...card, ...changes };
-    setRecordingCards((items) => items.map((item) => item.memberId === card.memberId ? updated : item));
-    setParticipantSummaries((items) => mergeVoiceCards(items, [updated]));
-    setSelectedMeetingMemberId(card.memberId);
   };
   const moveMeetingMember = (direction) => {
     const eligible = members.filter((member) => member.status === "active" && member.role !== "Client");
@@ -1909,7 +1875,7 @@ export default function Page() {
                 </fieldset>
                 <label className="meeting-agenda">Agenda<textarea rows="3" maxLength="3000" value={meetingForm.agenda} onChange={(e) => setMeetingForm({ ...meetingForm, agenda: e.target.value })} placeholder="Topics for the team to discuss" /></label>
               </div>
-              <p className="meeting-invite-hint">{googleCalendarConnected ? "The meeting will be added to every invitee's Google Calendar (and yours); Google sends each of them an invitation and reminder notifications. " : ""}{meetingForm.online ? meetingForm.roomProvider === "google-meet" ? googleCalendarConnected ? "A Google Meet room and shareable link will be created automatically when you schedule." : "Connect Google Calendar to create a shareable Meet room automatically, or paste a Meet link above. Meetings are limited to 60 minutes." : "Open Zoom, create a meeting there, then paste its shareable invite link. Meetings are limited to 60 minutes." : "This is an in-person meeting; invitees receive the date and time by email. Meetings are limited to 60 minutes."} Recording uses this device's microphone; online-call audio is not captured unless the microphone can hear the room speakers.</p>
+              <p className="meeting-invite-hint">{googleCalendarConnected ? "The meeting will be added to every invitee's Google Calendar (and yours); Google sends each of them an invitation and reminder notifications. " : ""}{meetingForm.online ? meetingForm.roomProvider === "google-meet" ? googleCalendarConnected ? "A Google Meet room and shareable link will be created automatically when you schedule." : "Connect Google Calendar to create a shareable Meet room automatically, or paste a Meet link above. Meetings are limited to 60 minutes." : "Open Zoom, create a meeting there, then paste its shareable invite link. Meetings are limited to 60 minutes." : "This is an in-person meeting; invitees receive the date and time by email. Meetings are limited to 60 minutes."} For online meetings, tick "Record the online meeting's audio" when recording and share the meeting tab, so everyone's voice is recorded.</p>
               <div className="acts end"><button type="button" className="btn alt" onClick={() => setMeetingFormOpen(false)}>Cancel</button><button className="btn" disabled={meetingBusy}>{meetingBusy ? "Saving…" : "Schedule"}</button></div>
             </form>}
             <div className="meeting-calendar">
@@ -1954,23 +1920,11 @@ export default function Page() {
                   const suggestions = generateMeetingParticipantCards(transcript, voiceAttendees, selectedMeetingMemberId);
                   setRecordingCards((previous) => suggestions.map((card) => ({ ...card, priority: previous.find((item) => item.memberId === card.memberId)?.priority || "Medium" })));
                   if (suggestions.length) {
-                    setParticipantSummaries((previous) => mergeVoiceCards(previous, suggestions));
+                    setParticipantSummaries((previous) => mergeVoiceCards(previous, asSuggested(suggestions)));
                     setSelectedMeetingMemberId(suggestions[0].memberId);
                     setMeetingCardView("selected");
                   }
                 }} /></label>}
-                {!!recordingCards.length && <section className="meeting-summary-cards" aria-label="Recording participant notes">
-                  <h3>Member notes from this recording <small>Check the speaker and correct these AI-generated notes before sharing. Only the card you choose is emailed to that member.</small></h3>
-                  <div className="meeting-summary-grid">{recordingCards.map((card) => <article className="meeting-summary-card" key={card.memberId}>
-                    <h4>{card.name}</h4>
-                    <label>Key points (one per line)<textarea disabled={!canEditMeetingContent || recordingState !== "idle"} rows="4" value={card.points.join("\n")} onChange={(event) => updateRecordingCard(card, { points: event.target.value.split("\n") })} /></label>
-                    <label>Priority<select disabled={!canEditMeetingContent || recordingState !== "idle"} value={card.priority || "Medium"} onChange={(event) => updateRecordingCard(card, { priority: event.target.value })}><option>High</option><option>Medium</option><option>Low</option></select></label>
-                    <label>Action items (one per line)<textarea disabled={!canEditMeetingContent || recordingState !== "idle"} rows="3" value={card.tasks.join("\n")} onChange={(event) => updateRecordingCard(card, { tasks: event.target.value.split("\n") })} /></label>
-                    <button className="btn" disabled={!canEditMeetingContent || meetingBusy || recordingState !== "idle" || sharingParticipantIds.includes(card.memberId) || (!card.points.length && !card.tasks.length)} onClick={() => shareParticipantSummary(card)}>
-                      {sharingParticipantIds.includes(card.memberId) ? "Sharing…" : `Share ${card.name}'s notes by email`}
-                    </button>
-                  </article>)}</div>
-                </section>}
                 <section className="meeting-summary-cards" aria-label="Team member updates and upcoming tasks">
                   <div className="meeting-cards-heading"><h3>Team task cards <small>While recording, a member's card opens and fills when their name is called ("Sami, your update?"). You can also click a member's card while they speak: what is said from then on goes to that card.</small></h3>
                     <div className="meeting-member-controls">
@@ -2001,6 +1955,16 @@ export default function Page() {
                       <label>Task description / context<textarea disabled={!canEditMeetingContent || (!["Admin", "Collaborator"].includes(me.role) && card.memberId !== me.id)} rows="2" value={card.description || ""} onChange={(event) => setParticipantSummaries((items) => items.map((item) => item.memberId === card.memberId ? { ...item, description: event.target.value } : item))} placeholder="Add notes or context for the assigned task" /></label>
                       <label>Priority for upcoming tasks<select disabled={!canEditMeetingContent || (!["Admin", "Collaborator"].includes(me.role) && card.memberId !== me.id)} value={card.priority || "Medium"} onChange={(event) => setParticipantSummaries((items) => items.map((item) => item.memberId === card.memberId ? { ...item, priority: event.target.value } : item))}><option>High</option><option>Medium</option><option>Low</option></select></label>
                       <label>Next tasks (one per line)<textarea disabled={!canEditMeetingContent || (!["Admin", "Collaborator"].includes(me.role) && card.memberId !== me.id)} rows="2" value={(card.tasks || []).join("\n")} onChange={(event) => setParticipantSummaries((items) => items.map((item) => item.memberId === card.memberId ? { ...item, tasks: event.target.value.split("\n") } : item))} placeholder="Write the next action; details and deadline can be managed in Meeting Notes" /></label>
+                      {!!(card.suggested || []).length && <div className="meeting-suggested">
+                        <b>Suggested tasks from the recording <small>Only approved (✓) tasks are created</small></b>
+                        {card.suggested.map((line) => <div key={line} className="meeting-suggested-row">
+                          <span>{line}</span>
+                          {canEditMeetingContent && ["Admin", "Collaborator"].includes(me.role) && <>
+                            <button type="button" className="ok" title="Approve: create this task" aria-label={`Approve task: ${line}`} onClick={() => setParticipantSummaries((items) => items.map((item) => item.memberId === card.memberId ? { ...item, tasks: [...(item.tasks || []).filter(Boolean), line], suggested: item.suggested.filter((entry) => entry !== line) } : item))}>✓</button>
+                            <button type="button" className="no" title="Dismiss" aria-label={`Dismiss task: ${line}`} onClick={() => setParticipantSummaries((items) => items.map((item) => item.memberId === card.memberId ? { ...item, suggested: item.suggested.filter((entry) => entry !== line), dismissed: [...(item.dismissed || []), line] } : item))}>✕</button>
+                          </>}
+                        </div>)}
+                      </div>}
                     </article>;
                   })}
                     {!selectedMeetingMemberId && <div className="meeting-member-empty"><b>Ready for the next update?</b><span>Click a team member's card above, or start recording and their turn will be selected when their name is recognized.</span></div>}
@@ -2010,7 +1974,7 @@ export default function Page() {
                   <label className="meeting-notes-label">Shared meeting notes<textarea disabled={!["Admin", "Collaborator"].includes(me.role)} rows="10" maxLength="20000" value={meetingDraft} onChange={(e) => setMeetingDraft(e.target.value)} placeholder="Capture decisions, action items, and follow-ups here." /></label>
                 </section>}
                 <div className="meeting-notes-actions">
-                    {canEditMeetingContent && (!recordingClips.length || recordingSaved) && <button className="btn" disabled={meetingBusy || recordingState !== "idle"} onClick={saveMeetingNotes}>{meetingBusy ? "Saving…" : "Save notes"}</button>}
+                    {canEditMeetingContent && <button className="btn" disabled={meetingBusy || recordingState !== "idle"} onClick={saveMeetingNotes}>{meetingBusy ? "Saving…" : "Save notes"}</button>}
                 </div>
               </div>
               <aside className="meeting-workspace-side">
@@ -2053,7 +2017,7 @@ export default function Page() {
                     <span className={"meeting-record-status " + recordingState} aria-live="polite">{recordingState === "recording" ? `Recording · ${Math.floor(recordingSeconds / 60)}:${String(recordingSeconds % 60).padStart(2, "0")} · ${transcriptionProgress || "Listening…"}` : recordingState === "paused" ? `Recording paused · ${Math.floor(recordingSeconds / 60)}:${String(recordingSeconds % 60).padStart(2, "0")} · ${transcriptionProgress}` : recordingState === "transcribing" ? transcriptionProgress || "Finishing the notes…" : "Speak in Urdu, English or a mix. Review the transcript and member cards before saving."}</span>
                   </div>
                   {!!recordingClips.length && <div className="meeting-audio-preview"><span>Recording clips ({recordingClips.length})</span><div>{recordingClips.map((clip, index) => <div key={clip.id}><label>Clip {index + 1}</label>{clip.urls.map((url, part) => <audio key={url} controls preload="metadata" src={url} title={clip.urls.length > 1 ? `Part ${part + 1}` : undefined}>Audio preview unavailable in this browser.</audio>)}</div>)}</div></div>}
-                  {!!recordingClips.length && !recordingSaved && <div className="meeting-record-save"><span>{recordingNoteId ? "The note is saved. Retry to finish uploading its clips." : `${recordingClips.filter((clip) => clip.transcript).length} of ${recordingClips.length} clip(s) transcribed. Add more clips, then save them together as one monthly note. Cancel removes this set's generated text from Shared meeting notes.`}</span><div>{!recordingNoteId && <button className="btn alt" disabled={meetingBusy || recordingState !== "idle"} onClick={cancelRecordingNotes}>Cancel recording notes</button>}{recordingNoteId || (recordingClips.every((clip) => clip.transcript) && recordingTranscript) ? <button className="btn" disabled={!["Admin", "Collaborator"].includes(me.role) || meetingBusy || recordingState !== "idle"} onClick={saveRecordingAsNote}>{meetingBusy ? "Saving…" : "Save recording as note"}</button> : null}</div></div>}
+                  {!!recordingClips.length && !recordingSaved && recordingState === "idle" && <div className="meeting-record-save"><span>Recording finished. Check the member cards, approve the suggested tasks (✓), then press <b>Save notes</b>. Everything is saved in this meeting's one entry; the audio itself is not uploaded.</span><div><button className="btn alt" disabled={meetingBusy} onClick={cancelRecordingNotes}>Discard recording</button></div></div>}
                   {meetingVoiceError && <div className="meeting-alert meeting-voice-alert" role="alert"><b>Voice note unavailable</b><span>{meetingVoiceError}</span></div>}
                 </section>
               </aside>

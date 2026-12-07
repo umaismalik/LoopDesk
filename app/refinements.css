@@ -403,3 +403,15 @@ button,a,select,summary,label,[role=tab],input[type=checkbox],input[type=radio]{
 .meeting-tab-audio-state { margin: 0; font-size: 12px; color: var(--mut); }
 .meeting-tab-audio-state.on { color: var(--ok); font-weight: 600; }
 html[data-theme="dark"] .meeting-tab-audio-state.on { color: #4ade80; }
+
+/* Member card: tasks suggested by the recording, approved one by one */
+.meeting-suggested { display: grid; gap: 6px; padding: 10px; border: 1px dashed var(--line-2); border-radius: var(--radius-sm); background: var(--card-2); }
+.meeting-suggested > b { font-size: 12.5px; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
+.meeting-suggested > b small { font-weight: 500; color: var(--mut); }
+.meeting-suggested-row { display: flex; gap: 6px; align-items: flex-start; font-size: 13px; }
+.meeting-suggested-row span { flex: 1; min-width: 0; overflow-wrap: anywhere; padding-top: 3px; }
+.meeting-suggested-row button { flex: none; width: 28px; height: 28px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--card); cursor: pointer; font-weight: 700; }
+.meeting-suggested-row button.ok { color: var(--ok); }
+.meeting-suggested-row button.ok:hover { background: var(--ok-soft); border-color: var(--ok); }
+.meeting-suggested-row button.no { color: var(--bad); }
+.meeting-suggested-row button.no:hover { background: var(--bad-soft); border-color: var(--bad); }

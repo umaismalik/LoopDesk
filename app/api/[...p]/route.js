@@ -1467,7 +1467,10 @@ async function h(req, p, m) {
         savedNote.entryType = "meeting";
         savedNote.title = meeting.title;
         savedNote.summary = notes;
-        savedNote.transcript = savedNote.transcript || "";
+        // A recording's transcript is added to the meeting's one entry (a later recording is appended).
+        const heard = canManageAllMeetingContent ? String(b.transcript || "").trim().slice(0, 200_000) : "";
+        const earlier = String(savedNote.transcript || "");
+        savedNote.transcript = heard && !earlier.includes(heard) ? [earlier, heard].filter(Boolean).join("\n\n").slice(-400_000) : earlier;
         savedNote.participantSummaries = participantSummaries;
         savedNote.tasks = nextTasks;
         savedNote.updatedAt = new Date().toISOString();
