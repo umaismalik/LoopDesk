@@ -3,6 +3,8 @@
 import { useLayoutEffect, useCallback, useEffect, useRef, useState } from "react";
 import MonthlyTaskReport from "./MonthlyTaskReport";
 import MentionField, { MentionText } from "./MentionField";
+import MemberPicker from "./MemberPicker";
+import { isTaskAssignee, taskAssigneeIds, withAssignees } from "../lib/task-assignees";
 import { TASK_FILE_ACCEPT, taskFileError, taskFileKind } from "../lib/limits";
 
 const currentMonth = () => {
@@ -35,7 +37,7 @@ const weekTitle = (monday) => {
 const monthOfWeek = (monday) => addDays(monday, 3).slice(0, 7);
 const PERIOD_KEY = "rw-mn-period";
 const SECTION_KEY = "rw-mn-section";
-const EMPTY_QUICK = { title: "", description: "", assigneeId: null, dueDate: "", priority: "Medium", noteId: "" };
+const EMPTY_QUICK = { title: "", description: "", assigneeIds: [], dueDate: "", priority: "Medium", noteId: "" };
 const monthTitle = (value) => new Date(`${value}-01T00:00:00`).toLocaleDateString("en-GB", { month: "long", year: "numeric" });
 const initials = (name) => String(name || "?").split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase();
 const AVATAR_COLORS = ["#4f46e5", "#0f9f8f", "#d97706", "#7c3aed", "#db2777", "#0891b2", "#65a30d"];
@@ -124,7 +126,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [taskTitle, setTaskTitle] = useState("");
-  const [taskAssignee, setTaskAssignee] = useState("");
+  const [taskAssignees, setTaskAssignees] = useState([]);
   const [taskDeadline, setTaskDeadline] = useState("");
   const [taskPriority, setTaskPriority] = useState("Medium");
   const [taskDescription, setTaskDescription] = useState("");
@@ -275,13 +277,13 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     if (!target?.note || notesLoading || period !== "month" || loadedKey !== `m:${target.month || month}`) return;
     const done = () => { if (openTarget) onTargetOpened?.(); else setLocalTarget(null); };
     const note = notes.find((item) => item.id === target.note);
-    if (!note) { setError("That task is no longer in Meeting Notes, or it belongs to another project."); done(); return; }
+    if (!note) { setError("That task is no longer in Team Tasks, or it belongs to another project."); done(); return; }
     openNote(note);
     setSection("meetings");
     setTab(target.task === "-" ? "overview" : "tasks");
     const task = (note.tasks || []).find((item) => item.id === target.task);
     if (task) {
-      setOpenGroups(new Set([task.assigneeId || "unassigned"]));
+      setOpenGroups(new Set([taskAssigneeIds(task)[0] || "unassigned"]));
       setHighlightTask(task.id);
       setTimeout(() => document.getElementById("mn-task-" + task.id)?.scrollIntoView({ behavior: "smooth", block: "center" }), 150);
     }
@@ -303,7 +305,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   const carriedPending = carried.filter((task) => task.status !== "Completed");
   const carriedByMember = (() => {
     const groups = new Map();
-    carriedPending.forEach((task) => groups.set(task.assigneeId, [...(groups.get(task.assigneeId) || []), task]));
+    carriedPending.forEach((task) => taskAssigneeIds(task).forEach((memberId) => groups.set(memberId, [...(groups.get(memberId) || []), task])));
     return [...groups.entries()].map(([memberId, tasks]) => ({ memberId, tasks }));
   })();
   const updateCarriedStatus = async (task, status) => {
@@ -316,7 +318,6 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     setNotice(status === "Completed" ? `"${task.title}" is completed.` : `"${task.title}" is now ${status}.`);
   };
   const openOriginal = (task) => setLocalTarget({ note: task.origin.noteId, month: task.origin.date.slice(0, 7), task: task.id });
-  useEffect(() => { if (section === "tasks" && period !== "week") changePeriod("week"); }, [section]); // eslint-disable-line react-hooks/exhaustive-deps
   const showSection = (next) => {
     setSection(next); setNotice(""); setError("");
     if (next === "tasks") openNote(null);
@@ -329,28 +330,28 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     setSection("meetings");
     openNote(note);
     setTab("tasks");
-    setOpenGroups(new Set([task.assigneeId || "unassigned"]));
+    setOpenGroups(new Set([taskAssigneeIds(task)[0] || "unassigned"]));
     setHighlightTask(task.id); setBackTo("tasks");
     setTimeout(() => document.getElementById("mn-task-" + task.id)?.scrollIntoView({ behavior: "smooth", block: "center" }), 150);
   };
   // "+ New task" adds a task to the week on screen, optionally to one of that week's meetings.
-  const openQuick = () => { setQuick({ ...EMPTY_QUICK, assigneeId: me?.id || "" }); setQuickOpen(true); setError(""); setNotice(""); };
+  const openQuick = () => { setQuick({ ...EMPTY_QUICK, assigneeIds: me?.id ? [me.id] : [] }); setQuickOpen(true); setError(""); setNotice(""); };
   const addQuickTask = async (event) => {
     event.preventDefault();
     if (!quick.title.trim()) return;
     setBusy(true); setError(""); setNotice("");
     const result = await request({
-      action: "quick-task", date: weekStart, title: quick.title.trim(), description: quick.description.trim(), priority: quick.priority,
+      action: "quick-task", date: quickDate, title: quick.title.trim(), description: quick.description.trim(), priority: quick.priority,
       dueDate: quick.dueDate ? new Date(`${quick.dueDate}T23:59:00`).toISOString() : "",
-      ...(canManageContent ? { assigneeId: quick.assigneeId || "" } : {}),
+      ...(canManageContent ? { assigneeIds: quick.assigneeIds || [] } : {}),
       ...(quick.noteId ? { noteId: quick.noteId } : {}),
     });
     setBusy(false);
     if (!result.ok) { setError(result.error || "Could not add the task"); return; }
     setQuickOpen(false);
     setReload((value) => value + 1); setCarriedVersion((value) => value + 1);
-    const who = result.task?.assigneeId !== me?.id && memberOf(result.task?.assigneeId)?.name;
-    setNotice(who ? `Task added for ${who}.` : "Task added.");
+    const forOthers = taskAssigneeIds(result.task).some((id) => id !== me?.id);
+    setNotice(forOthers ? `Task added for ${taskAssigneeIds(result.task).map((id) => id === me?.id ? "you" : memberOf(id)?.name || "a former member").join(", ")}.` : "Task added.");
   };
   const setRowStatus = async (row, status) => {
     setBusy(true); setError("");
@@ -375,7 +376,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
 
   // A team member edits the tasks assigned to them at any time, without approval (Admins and
   // Collaborators are told about every change); tasks they added for themselves they can also remove.
-  const assignedToMe = (task) => !!me?.id && task?.assigneeId === me.id;
+  const assignedToMe = (task) => isTaskAssignee(task, me?.id);
   const addedByMe = (task) => assignedToMe(task) && task.createdBy === me.id;
   const taggedMe = (task) => !!me?.id && (task?.mentions || []).includes(me.id);
   // The server's copy of the open note after a change: the open cards and task panels stay as they are.
@@ -434,17 +435,17 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     else setNotice(`${what} assigned${result.taskEmailsSent ? ` and emailed to ${result.taskEmailsSent} team member(s)` : ""}.`);
     return true;
   };
-  const newTask = (title, assigneeId, extra = {}) => ({ id: crypto.randomUUID(), title, description: "", assigneeId, dueDate: "", status: "Open", priority: "Medium", comments: [], ...extra });
+  const newTask = (title, assigneeIds, extra = {}) => withAssignees({ id: crypto.randomUUID(), title, description: "", dueDate: "", status: "Open", priority: "Medium", comments: [], ...extra }, assigneeIds);
   const addTask = async (event) => {
     event.preventDefault();
     if (!taskTitle.trim()) return;
-    const saved = await createTasks([newTask(taskTitle.trim(), taskAssignee, { description: taskDescription.trim(), dueDate: taskDeadline ? new Date(taskDeadline).toISOString() : "", priority: taskPriority })]);
-    if (saved) { setTaskTitle(""); setTaskDescription(""); setTaskAssignee(""); setTaskDeadline(""); setTaskPriority("Medium"); setAddOpen(false); }
+    const saved = await createTasks([newTask(taskTitle.trim(), taskAssignees, { description: taskDescription.trim(), dueDate: taskDeadline ? new Date(taskDeadline).toISOString() : "", priority: taskPriority })]);
+    if (saved) { setTaskTitle(""); setTaskDescription(""); setTaskAssignees([]); setTaskDeadline(""); setTaskPriority("Medium"); setAddOpen(false); }
   };
   // A member card's "Next tasks" lines that are not yet action items assigned to that member.
   const unassignedNextTasks = (card) => (card.tasks || []).map((line) => String(line).trim()).filter(Boolean)
-    .filter((line) => !(selected?.tasks || []).some((task) => task.assigneeId === card.memberId && task.title.trim() === line));
-  const assignNextTasks = (card) => createTasks(unassignedNextTasks(card).map((line) => newTask(line.slice(0, 300), card.memberId, { priority: card.priority || "Medium", description: card.description || selected?.summary || "" })));
+    .filter((line) => !(selected?.tasks || []).some((task) => isTaskAssignee(task, card.memberId) && task.title.trim() === line));
+  const assignNextTasks = (card) => createTasks(unassignedNextTasks(card).map((line) => newTask(line.slice(0, 300), [card.memberId], { priority: card.priority || "Medium", description: card.description || selected?.summary || "" })));
   const taskFormRef = useRef(null);
 
   const addComment = async (task) => {
@@ -627,7 +628,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
         const cards = note.participantSummaries || [];
         const reportCards = cards.filter((card) => !reportMember || card.memberId === reportMember);
         const memberUpdates = new Map(reportCards.map((card) => [card.memberId, card]));
-        const filteredTasks = noteTasks.filter((task) => !reportMember || task.assigneeId === reportMember);
+        const filteredTasks = noteTasks.filter((task) => !reportMember || isTaskAssignee(task, reportMember));
         if (!filteredTasks.length) {
           if (reportCards.length) {
             reportCards.forEach((card) => rows.push([
@@ -638,9 +639,13 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
           } else if (!reportMember) rows.push([note.date, note.title, "", "", "", "", "", note.summary || "", "", "", ""]);
           return;
         }
-        filteredTasks.forEach((task) => {
-          const member = members.find((item) => item.id === task.assigneeId);
-          const card = memberUpdates.get(task.assigneeId) || cards.find((item) => item.memberId === task.assigneeId);
+        // A task for several members gives one row per member.
+        filteredTasks.flatMap((task) => {
+          const ids = taskAssigneeIds(task).filter((id) => !reportMember || id === reportMember);
+          return (ids.length ? ids : [""]).map((memberId) => ({ task, memberId }));
+        }).forEach(({ task, memberId }) => {
+          const member = members.find((item) => item.id === memberId);
+          const card = memberUpdates.get(memberId) || cards.find((item) => item.memberId === memberId);
           const previousUpdates = (card?.points || []).join(" | ");
           const legacyDescriptionLines = new Set([
             ...String(note.summary || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean),
@@ -667,17 +672,22 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   };
   const taskGroups = selected ? (() => {
     const groups = new Map();
+    // A task for several members shows under each of them.
     (selected.tasks || []).forEach((task) => {
-      const member = members.find((item) => item.id === task.assigneeId);
-      const key = member?.id || "unassigned";
-      if (!groups.has(key)) groups.set(key, { id: key, name: member?.name || "Unassigned", tasks: [] });
-      groups.get(key).tasks.push(task);
+      const assigned = taskAssigneeIds(task).map((id) => members.find((item) => item.id === id)).filter(Boolean);
+      (assigned.length ? assigned : [null]).forEach((member) => {
+        const key = member?.id || "unassigned";
+        if (!groups.has(key)) groups.set(key, { id: key, name: member?.name || "Unassigned", tasks: [] });
+        groups.get(key).tasks.push(task);
+      });
     });
     return [...groups.values()];
   })() : [];
   const canEditMember = (memberId) => !!canManageContent || (editAccess && memberId === me?.id);
   const canEditTask = (task) => !!canManageContent || assignedToMe(task);
   const hasOwnEditable = !!selected?.tasks?.some(assignedToMe);
+  // Active team members to assign, plus anyone already on the task who has since left (so they can be removed).
+  const assignableMembers = (current = []) => members.filter((member) => (member.role !== "Client" && member.status === "active") || current.includes(member.id));
   const teammates = members.filter((member) => member.role !== "Client" && member.status === "active" && member.id !== me?.id);
   const mentionPeople = teammates.map((member) => ({ id: member.id, name: member.name, role: member.role }));
   const myAccessRequest = accessRequests.find((item) => item.memberId === me?.id && item.projectId === projectId && item.status === "pending");
@@ -709,24 +719,26 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     setMonth(monthOfWeek(weekStart)); setReportWeek(weekStart);
   }, [weekStart, period]); // eslint-disable-line react-hooks/exhaustive-deps
   const thisWeek = mondayOf();
+  // "+ New task" goes into the week on screen, or in month view into this month (today) or the month's first day.
+  const quickDate = period === "week" ? weekStart : month === currentMonth() ? ymd(new Date()) : `${month}-01`;
   const periodTitle = period === "week" ? weekTitle(weekStart) : monthTitle(month);
 
-  // My tasks in the week on screen (from its meetings or added outside them): open first, then by due date.
+  // My tasks in the week or month on screen (from its meetings or added outside them): open first, then by due date.
   const myRows = notes.flatMap((note) => (note.tasks || []).filter(assignedToMe).map((task) => ({ key: note.id + task.id, task, noteId: note.id, date: note.date, source: note.kind === "task-list" ? "" : note.title })))
     .sort((a, b) => (a.task.status === "Completed") - (b.task.status === "Completed") || (a.task.dueDate || "9999").localeCompare(b.task.dueDate || "9999"));
   const activeTeam = members.filter((member) => member.role !== "Client" && member.status === "active");
 
   return <section className="mn">
     <header className="mn-top">
-      <div className="seg mn-views" role="tablist" aria-label="Meeting Notes view">
+      <div className="seg mn-views" role="tablist" aria-label="Team Tasks view">
         <button type="button" role="tab" aria-selected={section === "tasks"} className={section === "tasks" ? "on" : ""} onClick={() => showSection("tasks")}>Tasks</button>
         <button type="button" role="tab" aria-selected={section === "meetings"} className={section === "meetings" ? "on" : ""} onClick={() => showSection("meetings")}>Meetings</button>
       </div>
       <div className="mn-period">
-        {section === "meetings" && <div className="seg mn-period-switch" role="group" aria-label="Show by">
+        <div className="seg mn-period-switch" role="group" aria-label="Show by">
           <button type="button" className={period === "week" ? "on" : ""} aria-pressed={period === "week"} onClick={() => changePeriod("week")}>Week</button>
           <button type="button" className={period === "month" ? "on" : ""} aria-pressed={period === "month"} onClick={() => changePeriod("month")}>Month</button>
-        </div>}
+        </div>
         {period === "week" ? <div className="mn-month" role="group" aria-label="Choose week">
           <button type="button" aria-label="Previous week" onClick={() => shiftWeek(-7)}>‹</button>
           <label><b>{weekTitle(weekStart)}</b><input type="date" value={weekStart} onChange={(event) => event.target.value && changeWeek(mondayOf(event.target.value))} aria-label="Pick a day in the week" /></label>
@@ -764,11 +776,9 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
 
     {quickOpen && <div className="ov" onClick={() => !busy && setQuickOpen(false)}>
       <form className="modal project-modal mn-quick" onClick={(event) => event.stopPropagation()} onSubmit={addQuickTask} aria-label="New task">
-        <h2>New task <small className="mn-quick-week">{weekTitle(weekStart)}</small></h2>
+        <h2>New task <small className="mn-quick-week">{period === "week" ? weekTitle(weekStart) : monthTitle(month)}</small></h2>
         <label>Task<TitleField autoFocus required maxLength="300" value={quick.title} onChange={(event) => setQuick({ ...quick, title: event.target.value })} placeholder="What needs to be done?" /></label>
-        {canManageContent && <label>For<select value={quick.assigneeId || ""} onChange={(event) => setQuick({ ...quick, assigneeId: event.target.value })}>
-          {activeTeam.map((member) => <option key={member.id} value={member.id}>{member.id === me?.id ? `${member.name} (me)` : member.name}</option>)}
-        </select></label>}
+        {canManageContent && <label>For<MemberPicker label="For" emptyLabel="Nobody yet" value={quick.assigneeIds || []} members={activeTeam.map((member) => member.id === me?.id ? { ...member, name: `${member.name} (me)` } : member)} onChange={(ids) => setQuick({ ...quick, assigneeIds: ids })} /></label>}
         {!!meetingNotes.length && <label>Meeting <small>(optional)</small><select value={quick.noteId} onChange={(event) => setQuick({ ...quick, noteId: event.target.value })}>
           <option value="">None</option>
           {meetingNotes.map((note) => <option key={note.id} value={note.id}>{new Date(`${note.date}T12:00:00`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })} · {note.title}</option>)}
@@ -785,7 +795,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     {section === "tasks" && <section className="mn-tasklist panel">
       {notesLoading && !myRows.length && <div className="mn-skeleton"><span /><span /></div>}
       {!notesLoading && !myRows.length && <div className="mn-empty-list">
-        <b>No tasks this week</b>
+        <b>{period === "week" ? "No tasks this week" : "No tasks this month"}</b>
         <button type="button" className="btn alt" onClick={openQuick}>+ New task</button>
       </div>}
       {!!myRows.length && <ul className="mn-rows">{myRows.map((row) => {
@@ -801,6 +811,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
           </button>
         </li>;
       })}</ul>}
+      {(notesOffset > 0 || notesHasMore) && <div className="tools"><button type="button" className="btn alt" disabled={!notesOffset || notesLoading} onClick={() => setNotesOffset(Math.max(0, notesOffset - 50))}>Previous</button><button type="button" className="btn alt" disabled={!notesHasMore || notesLoading} onClick={() => setNotesOffset(notesOffset + 50)}>{notesLoading ? "Loading…" : "Next"}</button></div>}
     </section>}
 
     {section === "meetings" && !editAccess && !selected && <div className="mn-viewonly">
@@ -855,7 +866,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
           <div className="mn-add-head"><b>New task</b><button type="button" className="mn-add-close" onClick={() => setAddOpen(false)} aria-label="Close">×</button></div>
           <label className="mn-add-full">Title<TitleField autoFocus required maxLength="300" placeholder={canManageContent ? "What needs to be done?" : "What will you work on?"} value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} /></label>
           <label className="mn-add-full">Description <small>(optional)</small><MentionField as="textarea" people={mentionPeople} rows="3" maxLength="2000" placeholder="Details, links… Type @ to mention someone" value={taskDescription} onChange={(event) => setTaskDescription(event.target.value)} /></label>
-          {canManageContent && <label>Assign to<select value={taskAssignee} onChange={(event) => setTaskAssignee(event.target.value)}><option value="">Unassigned</option>{members.filter((member) => member.role !== "Client" && member.status === "active").map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>}
+          {canManageContent && <label>Assign to<MemberPicker label="Assign to" value={taskAssignees} members={assignableMembers(taskAssignees)} onChange={setTaskAssignees} /></label>}
           <label>Priority<select value={taskPriority} onChange={(event) => setTaskPriority(event.target.value)}><option>High</option><option>Medium</option><option>Low</option></select></label>
           <label>Deadline <small>(optional)</small><input type="datetime-local" value={taskDeadline} onChange={(event) => setTaskDeadline(event.target.value)} /></label>
           <div className="mn-add-actions"><button type="button" className="btn alt" disabled={busy} onClick={() => setAddOpen(false)}>Cancel</button><button className="btn" disabled={busy || !taskTitle.trim()}>{busy ? "Saving…" : "Add task"}</button></div>
@@ -880,8 +891,8 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
               {selected.participantSummaries.map((card) => {
                 const open = openMembers.has(card.memberId);
                 const updates = (card.points || []).filter((line) => String(line).trim()).length, next = (card.tasks || []).filter((line) => String(line).trim()).length;
-                const assigned = selectedTasks.filter((task) => task.assigneeId === card.memberId);
-                const pendingBefore = carriedPending.filter((task) => task.assigneeId === card.memberId).length;
+                const assigned = selectedTasks.filter((task) => isTaskAssignee(task, card.memberId));
+                const pendingBefore = carriedPending.filter((task) => isTaskAssignee(task, card.memberId)).length;
                 return <article className={"mn-member" + (open ? " open" : "")} key={card.memberId} style={{ "--av": avatarColor(card.memberId) }}>
                 <button type="button" className="mn-member-head" aria-expanded={open} onClick={() => setOpenMembers((set) => toggled(set, card.memberId))}>
                   <i>{initials(card.name)}</i>
@@ -899,7 +910,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
                   {unassignedNextTasks(card).length
                     ? <button type="button" className="btn alt" disabled={busy} onClick={() => assignNextTasks(card)}>Assign {unassignedNextTasks(card).length === 1 ? "this next task" : `these ${unassignedNextTasks(card).length} next tasks`} to {card.name}</button>
                     : <small>{(card.tasks || []).some((line) => String(line).trim()) ? `Next tasks are assigned to ${card.name}.` : `Add next tasks above to assign them to ${card.name}.`}</small>}
-                  <button type="button" className="ic" onClick={() => { setTaskAssignee(card.memberId); setTab("tasks"); setAddOpen(true); setTimeout(() => { taskFormRef.current?.querySelector("input")?.focus(); taskFormRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }); }, 50); }}>Add a task</button>
+                  <button type="button" className="ic" onClick={() => { setTaskAssignees([card.memberId]); setTab("tasks"); setAddOpen(true); setTimeout(() => { taskFormRef.current?.querySelector("input")?.focus(); taskFormRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }); }, 50); }}>Add a task</button>
                 </div>}
                 </div>}
               </article>;
@@ -921,11 +932,11 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
                                 <span className={"pill " + (task.priority || "Medium")}>{task.priority || "Medium"}</span>
               </div>
               <div className="mn-task-meta">
-                {task.assigneeId === me?.id
+                {assignedToMe(task)
                   ? <select className={"mn-status st " + String(task.status || "Open").replace(" ", "")} aria-label="Task status" disabled={busy} value={task.status} onChange={(event) => updateCarriedStatus(task, event.target.value)}><option>Open</option><option>In Progress</option><option>Completed</option></select>
                   : <span className={"pill st " + String(task.status || "Open").replace(" ", "")}>{task.status}</span>}
                 <span className={"mn-due" + (isOverdue(task) ? " bad" : "")}>⏰ {isOverdue(task) ? "Overdue · " : ""}{dueLabel(task.dueDate)}</span>
-                {memberOf(task.assigneeId) && <span className="mn-assignee"><i style={{ "--av": avatarColor(task.assigneeId) }}>{initials(memberOf(task.assigneeId).name)}</i>{memberOf(task.assigneeId).name}</span>}
+                {taskAssigneeIds(task).map((id) => memberOf(id) && <span key={id} className="mn-assignee"><i style={{ "--av": avatarColor(id) }}>{initials(memberOf(id).name)}</i>{memberOf(id).name}</span>)}
               </div>
               <div className="mn-carried-from">
                 <span>Assigned in <b>{task.origin.title}</b> · {dateLabel(task.origin.date)}{task.status !== "Completed" ? ` · pending ${task.pendingDays} day${task.pendingDays === 1 ? "" : "s"}` : ""}</span>
@@ -962,24 +973,24 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
                 </span>
               </div>
               <div className="mn-task-meta">
-                {canEditTask(task) || task.assigneeId === me?.id
+                {canEditTask(task) || assignedToMe(task)
                   ? <select className={"mn-status st " + String(task.status || "Open").replace(" ", "")} aria-label="Task status" disabled={busy} value={task.status} onChange={(event) => canManageContent || (editAccess && !assignedToMe(task))
                     ? setSelected({ ...selected, tasks: selected.tasks.map((item) => item.id === task.id ? { ...item, status: event.target.value } : item) })
                     : updateTaskStatus(task, event.target.value)}><option>Open</option><option>In Progress</option><option>Completed</option></select>
                   : <span className={"pill st " + String(task.status || "Open").replace(" ", "")}>{task.status}</span>}
                 <span className={"mn-due" + (isOverdue(task) ? " bad" : "")}>⏰ {isOverdue(task) ? "Overdue · " : ""}{dueLabel(task.dueDate)}</span>
-                {task.createdBy && task.createdBy === task.assigneeId && <span className="mn-own-tag" title={task.createdAt ? `Added ${new Date(task.createdAt).toLocaleString()}` : ""}>
+                {task.createdBy && isTaskAssignee(task, task.createdBy) && <span className="mn-own-tag" title={task.createdAt ? `Added ${new Date(task.createdAt).toLocaleString()}` : ""}>
                   {addedByMe(task) ? "Added by you" : `Added by ${task.createdByName || memberOf(task.createdBy)?.name || "member"}`}
                 </span>}
                 {taggedMe(task) && !assignedToMe(task) && <span className="mn-tagged-me">You were tagged</span>}
-                {memberOf(task.assigneeId) && <span className="mn-assignee"><i style={{ "--av": avatarColor(task.assigneeId) }}>{initials(memberOf(task.assigneeId).name)}</i>{memberOf(task.assigneeId).name}</span>}
+                {taskAssigneeIds(task).map((id) => memberOf(id) && <span key={id} className="mn-assignee"><i style={{ "--av": avatarColor(id) }}>{initials(memberOf(id).name)}</i>{memberOf(id).name}</span>)}
                 {!!task.mentions?.length && <span className="mn-mentions" title="Tagged on this task">@ {task.mentions.map((id) => id === me?.id ? "you" : memberOf(id)?.name || "former member").join(", ")}</span>}
               </div>
               {panel === "edit" && editable && <div className="mn-task-panel">
                 <b><Icon d={EDIT} size={14} />Edit details</b>
                 <div className="mn-task-edit">
                   <label>Priority<select value={task.priority || "Medium"} onChange={(event) => updateTask({ priority: event.target.value })}><option>High</option><option>Medium</option><option>Low</option></select></label>
-                  {canManageContent && <label>Assignee<select value={task.assigneeId || ""} onChange={(event) => updateTask({ assigneeId: event.target.value })}><option value="">Unassigned</option>{members.filter((member) => member.role !== "Client" && member.status === "active").map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>}
+                  {canManageContent && <label>Assignees<MemberPicker label="Assignees" value={taskAssigneeIds(task)} members={assignableMembers(taskAssigneeIds(task))} onChange={(ids) => updateTask(withAssignees({}, ids))} /></label>}
                   <label>Deadline<input type="datetime-local" value={localDateTime(task.dueDate)} onChange={(event) => updateTask({ dueDate: event.target.value ? new Date(event.target.value).toISOString() : "" })} /></label>
                   {canManageContent && <button type="button" className="ic dl" onClick={() => setSelected({ ...selected, tasks: selected.tasks.filter((item) => item.id !== task.id) })}>Remove task</button>}
                   {!canManageContent && addedByMe(task) && <button type="button" className="ic dl" disabled={busy} onClick={() => removeOwnTask(task)}>Remove task</button>}

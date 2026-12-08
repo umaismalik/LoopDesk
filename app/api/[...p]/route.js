@@ -5,6 +5,7 @@ import { sendEmail } from "../../../lib/email";
 import { getWorkspaceMemberCount, loadDb, loadLoginDb, loadPublicFlowDb, loadProjectTicketIds, loadClientTickets, deleteTicketFiles, loadTicketSummaries, loadTicketAccess, loadMeetingTaskRows, saveDb, createLoginSession, putFile, getFile, delFile, fileUploadUrl, fileViewUrl, fileStart, remote, savePushSubscription, removePushSubscriptions } from "../../../lib/store";
 import { check } from "../../../lib/reminders";
 import { carriedOverTasks, monthlyReport, rowsOfNotes } from "../../../lib/meeting-report";
+import { MAX_TASK_ASSIGNEES, isTaskAssignee, taskAssigneeIds, withAssignees } from "../../../lib/task-assignees";
 import { liveRequest, bumpProjectVersion } from "../../../lib/live-api";
 import { meetingAiRequest } from "../../../lib/meeting-ai";
 import { signupRequest } from "../../../lib/signup-api";
@@ -209,7 +210,7 @@ const visibleFiles = (files, tickets, member) => !limitedToOwnTickets(member) ? 
 });
 // Meeting notes for a Developer: only the tasks assigned to them or that they were tagged on, and only
 // their own member card; other members' tasks and updates stay private. Admins and Collaborators see all.
-const taskVisibleTo = (task, member) => !limitedToOwnTickets(member) || task.assigneeId === member.id || (task.mentions || []).includes(member.id);
+const taskVisibleTo = (task, member) => !limitedToOwnTickets(member) || isTaskAssignee(task, member.id) || (task.mentions || []).includes(member.id);
 const visibleNote = (note, member) => limitedToOwnTickets(member) ? {
   ...note,
   tasks: (note.tasks || []).filter((task) => taskVisibleTo(task, member)),
@@ -418,14 +419,15 @@ async function send(to, subject, html, calendar) {
 async function emailAssignedTasks(d, { tasks, previousTasks = [], title, projectName, note, projectId, site }) {
   const previousById = new Map(previousTasks.map((task) => [task.id, task]));
   const assignedByMember = new Map();
-  tasks.filter((task) => {
-    if (!task.assigneeId) return false;
+  // Each member newly added to a task (a new task, or added to an existing one) hears about it once.
+  tasks.forEach((task) => {
     const previous = previousById.get(task.id);
-    return !previous || previous.assigneeId !== task.assigneeId;
-  }).forEach((task) => {
-    const assigned = assignedByMember.get(task.assigneeId) || [];
-    assigned.push(task);
-    assignedByMember.set(task.assigneeId, assigned);
+    const before = previous ? taskAssigneeIds(previous) : [];
+    taskAssigneeIds(task).filter((memberId) => !before.includes(memberId)).forEach((memberId) => {
+      const assigned = assignedByMember.get(memberId) || [];
+      assigned.push(task);
+      assignedByMember.set(memberId, assigned);
+    });
   });
   return Promise.all([...assignedByMember.entries()].map(async ([memberId, assignedTasks]) => {
     const member = d.members.find((item) => item.id === memberId && item.status !== "disabled");
@@ -1015,7 +1017,7 @@ async function h(req, p, m) {
         const rows = (await loadMeetingTaskRows(project.id, upTo)) ||
           rowsOfNotes(d.meetingNotes.filter((note) => note.projectId === project.id && note.date <= upTo));
         // A Developer sees only their own tasks, as in the notes themselves.
-        const visibleRows = limitedToOwnTickets(me) ? rows.filter((row) => row.task.assigneeId === account.id) : rows;
+        const visibleRows = limitedToOwnTickets(me) ? rows.filter((row) => isTaskAssignee(row.task, account.id)) : rows;
         if (carriedFor) {
           const tasks = carriedOverTasks(visibleRows, { id: carriedFor, date: u.searchParams.get("date"), createdAt: u.searchParams.get("at") || "" });
           return J({ ...access, tasks });
@@ -1433,11 +1435,11 @@ async function h(req, p, m) {
         };
         const managedNote = d.meetingNotes.find((item) => item.projectId === project.id && item.meetingId === meeting.id && item.date === occurrenceDate && item.entryType === "meeting");
         const generatedTasks = participantSummaries.flatMap((summary) => summary.tasks.map((title) => {
-          const existing = (managedNote?.tasks || []).find((task) => task.title.toLowerCase() === title.toLowerCase() && task.assigneeId === summary.memberId);
+          const existing = (managedNote?.tasks || []).find((task) => task.title.toLowerCase() === title.toLowerCase() && isTaskAssignee(task, summary.memberId));
           const description = (summary.description || "").slice(0, 2000);
           return existing
             ? { ...existing, description: description || existing.description || "", priority: summary.priority || "Medium" }
-            : { id: uid().slice(0, 12), title, description, assigneeId: summary.memberId, dueDate: "", status: "Open", comments: [], priority: summary.priority || "Medium", remindersSent: [] };
+            : { id: uid().slice(0, 12), title, description, assigneeId: summary.memberId, assigneeIds: [summary.memberId], dueDate: "", status: "Open", comments: [], priority: summary.priority || "Medium", remindersSent: [] };
         }));
         const taskMap = new Map((managedNote?.tasks || []).map((task) => [task.id, task]));
         generatedTasks.forEach((task) => taskMap.set(task.id, task));
@@ -1459,7 +1461,7 @@ async function h(req, p, m) {
         if (!managedNote) d.meetingNotes.push(savedNote);
         await save(d);
         const taskEmailResults = await emailAssignedTasks(d, {
-          tasks: generatedTasks.filter((task) => !cardEmailed.has(task.assigneeId)),
+          tasks: generatedTasks.filter((task) => !taskAssigneeIds(task).some((memberId) => cardEmailed.has(memberId))),
           previousTasks: managedNote?.tasks || [],
           title: meeting.title,
           projectName: project.name,
@@ -1508,7 +1510,7 @@ async function h(req, p, m) {
       const task = note && (note.tasks || []).find((item) => item.id === String(formData.get("taskId") || ""));
       if (!task) return J({ error: "Task not found" }, 404);
       const manager = ["Admin", "Collaborator"].includes(me.role);
-      if (!manager && task.assigneeId !== account.id) return J({ error: "You can attach files only to tasks assigned to you" }, 403);
+      if (!manager && !isTaskAssignee(task, account.id)) return J({ error: "You can attach files only to tasks assigned to you" }, 403);
       if ((task.attachments || []).length >= 20) return J({ error: "A task can have up to 20 attachments" }, 400);
       const f = formData.get("file");
       if (!f || typeof f.arrayBuffer !== "function") return J({ error: "File is missing" }, 400);
@@ -1648,8 +1650,11 @@ async function h(req, p, m) {
           const id = String(task.id || uid().slice(0, 12));
           if (ids.has(id)) return null;
           ids.add(id);
-          const assigneeId = String(task.assigneeId || "");
-          if (assigneeId && !activeMembers.some((member) => member.id === assigneeId && member.role !== "Client")) return null;
+          const assigneeIds = taskAssigneeIds(task);
+          if (assigneeIds.length > MAX_TASK_ASSIGNEES) return null;
+          // Someone who has left may stay on a task they were already on; new assignees must be on the team.
+          const assignedBefore = previousTasks.find((item) => item.id === id);
+          if (assigneeIds.some((memberId) => !activeMembers.some((member) => member.id === memberId && member.role !== "Client") && !isTaskAssignee(assignedBefore, memberId))) return null;
           const dueDate = String(task.dueDate || "");
           const parsedDueDate = dueDate ? new Date(dueDate) : null;
           const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(dueDate);
@@ -1661,7 +1666,7 @@ async function h(req, p, m) {
           const description = String(task.description || "").trim().slice(0, 2000);
           if (!title) return null;
           return {
-            id, title, description, assigneeId, dueDate, status, comments,
+            id, title, description, assigneeId: assigneeIds[0] || "", assigneeIds, dueDate, status, comments,
             priority: ["High", "Medium", "Low"].includes(task.priority) ? task.priority : "Medium",
             remindersSent: previous?.dueDate === dueDate ? previous.remindersSent || [] : [],
             completedAt: status === "Completed" ? (previous?.status === "Completed" && previous.completedAt) || new Date().toISOString() : "",
@@ -1714,7 +1719,7 @@ async function h(req, p, m) {
         const alreadyEmailedTasks = meeting?.occurrences?.[date]?.emailedTasks || {};
         const emailedTaskKeys = new Set(Object.entries(alreadyEmailedTasks).flatMap(([memberId, titles]) => titles.map((taskTitle) => `${memberId}:${taskTitle}`)));
         const taskEmailResults = b.deferEmails ? [] : await emailAssignedTasks(d, {
-          tasks: tasks.filter((task) => !cardEmailed.has(task.assigneeId) && !emailedTaskKeys.has(`${task.assigneeId}:${task.title.toLowerCase()}`)),
+          tasks: tasks.filter((task) => !taskAssigneeIds(task).some((memberId) => cardEmailed.has(memberId)) && !(taskAssigneeIds(task).length && taskAssigneeIds(task).every((memberId) => emailedTaskKeys.has(`${memberId}:${task.title.toLowerCase()}`)))),
           title,
           projectName: project.name,
           note, projectId: project.id, site: browserSiteUrl(u.origin),
@@ -1737,11 +1742,15 @@ async function h(req, p, m) {
         const description = String(b.description || "").trim().slice(0, 2000);
         const priority = ["High", "Medium", "Low"].includes(b.priority) ? b.priority : "Medium";
         const dueDate = String(b.dueDate || "");
-        const assigneeId = isManager ? String(b.assigneeId ?? account.id) : account.id;
+        // An Admin or Collaborator can give it to one or more members (or nobody yet); others add it for themselves.
+        const assigneeIds = isManager
+          ? (Array.isArray(b.assigneeIds) ? taskAssigneeIds({ assigneeIds: b.assigneeIds }) : taskAssigneeIds({ assigneeId: String(b.assigneeId ?? account.id) }))
+          : [account.id];
         if (!monday) return J({ error: "Enter a valid date" }, 400);
         if (!title) return J({ error: "Enter what needs to be done" }, 400);
         if (dueDate && (!/^\d{4}-\d{2}-\d{2}T/.test(dueDate) || !Number.isFinite(new Date(dueDate).getTime()))) return J({ error: "Enter a valid deadline" }, 400);
-        if (assigneeId && !activeMembers.some((member) => member.id === assigneeId && project.members.some((entry) => entry.memberId === assigneeId && entry.role !== "Client"))) return J({ error: "Choose someone on this team" }, 400);
+        if (assigneeIds.length > MAX_TASK_ASSIGNEES) return J({ error: `A task can be for up to ${MAX_TASK_ASSIGNEES} team members` }, 400);
+        if (assigneeIds.some((assigneeId) => !activeMembers.some((member) => member.id === assigneeId && project.members.some((entry) => entry.memberId === assigneeId && entry.role !== "Client")))) return J({ error: "Choose people on this team" }, 400);
         // Added to a chosen meeting (so it counts in that meeting's week), or to this week's list.
         let list = b.noteId
           ? d.meetingNotes.find((item) => item.id === String(b.noteId) && item.projectId === project.id)
@@ -1759,7 +1768,7 @@ async function h(req, p, m) {
         }
         const previousTasks = [...(list.tasks || [])];
         const task = {
-          id: uid().slice(0, 12), title, description, assigneeId, dueDate, status: "Open", comments: [], priority,
+          id: uid().slice(0, 12), title, description, assigneeId: assigneeIds[0] || "", assigneeIds, dueDate, status: "Open", comments: [], priority,
           remindersSent: [], createdBy: account.id, createdByName: me.name, createdAt: now,
           completedAt: "", mentions: [], attachments: [],
         };
@@ -1770,8 +1779,9 @@ async function h(req, p, m) {
         await save(d);
         await tellMentioned(list, task, mentioned, "description", description);
         await tellManagers(list, task, "added a task", [`Priority: ${priority}`, ...(dueDate ? [`Deadline: ${deadlineLabel(dueDate)}`] : []), ...(description ? [description.slice(0, 300)] : [])]);
-        const emailed = assigneeId && assigneeId !== account.id
-          ? await emailAssignedTasks(d, { tasks: [task], previousTasks, title: list.title, projectName: project.name, note: list, projectId: project.id, site })
+        // Everyone it is for except whoever added it gets the assignment email.
+        const emailed = assigneeIds.some((memberId) => memberId !== account.id)
+          ? await emailAssignedTasks(d, { tasks: [task], previousTasks: [withAssignees({ id: task.id }, assigneeIds.includes(account.id) ? [account.id] : [])], title: list.title, projectName: project.name, note: list, projectId: project.id, site })
           : [];
         return J({ ok: true, note: visibleNote(list, me), task, taskEmailsSent: emailed.filter((result) => result.sent).length });
       }
@@ -1781,7 +1791,7 @@ async function h(req, p, m) {
         if (!["Open", "In Progress", "Completed"].includes(b.status)) return J({ error: "Choose Open, In Progress, or Completed" }, 400);
         const task = (note.tasks || []).find((item) => item.id === String(b.taskId || ""));
         if (!task) return J({ error: "Task not found" }, 404);
-        if (task.assigneeId !== account.id) return J({ error: "You can only update the status of tasks assigned to you" }, 403);
+        if (!isTaskAssignee(task, account.id)) return J({ error: "You can only update the status of tasks assigned to you" }, 403);
         const previousStatus = task.status || "Open";
         if (previousStatus === b.status) return J({ ok: true, note: visibleNote(note, me) });
         if (b.status === "Completed" && task.status !== "Completed") task.completedAt = new Date().toISOString();
@@ -1807,7 +1817,7 @@ async function h(req, p, m) {
         if (b.action === "own-task-add") {
           if ((note.tasks || []).length >= 200) return J({ error: "This meeting note already has the maximum number of tasks" }, 400);
           task = {
-            id: uid().slice(0, 12), title, description, assigneeId: account.id, dueDate, status, comments: [], priority,
+            id: uid().slice(0, 12), title, description, assigneeId: account.id, assigneeIds: [account.id], dueDate, status, comments: [], priority,
             remindersSent: [], createdBy: account.id, createdByName: me.name, createdAt: new Date().toISOString(),
             completedAt: status === "Completed" ? new Date().toISOString() : "", mentions: [], attachments: [],
           };
@@ -1817,7 +1827,7 @@ async function h(req, p, m) {
         } else {
           task = (note.tasks || []).find((item) => item.id === String(b.taskId || ""));
           if (!task) return J({ error: "Task not found" }, 404);
-          if (task.assigneeId !== account.id) return J({ error: "You can edit only tasks assigned to you" }, 403);
+          if (!isTaskAssignee(task, account.id)) return J({ error: "You can edit only tasks assigned to you" }, 403);
           const before = { ...task };
           mentioned = newMentions(before.description, description, team, account.id);
           if (task.dueDate !== dueDate) task.remindersSent = [];
@@ -1837,7 +1847,7 @@ async function h(req, p, m) {
         // A team member can remove a task they added for themselves.
         const task = (note.tasks || []).find((item) => item.id === String(b.taskId || ""));
         if (!task) return J({ error: "Task not found" }, 404);
-        if (!(task.createdBy === account.id && task.assigneeId === account.id)) return J({ error: "You can remove only tasks you added for yourself" }, 403);
+        if (!(task.createdBy === account.id && isTaskAssignee(task, account.id))) return J({ error: "You can remove only tasks you added for yourself" }, 403);
         note.tasks = note.tasks.filter((item) => item !== task);
         note.updatedAt = new Date().toISOString();
         await save(d);
@@ -1850,7 +1860,7 @@ async function h(req, p, m) {
         // get an email and a notification. The assignee, an Admin or a Collaborator can tag.
         const task = (note.tasks || []).find((item) => item.id === String(b.taskId || ""));
         if (!task) return J({ error: "Task not found" }, 404);
-        if (!isManager && task.assigneeId !== account.id) return J({ error: "You can tag teammates only on tasks assigned to you" }, 403);
+        if (!isManager && !isTaskAssignee(task, account.id)) return J({ error: "You can tag teammates only on tasks assigned to you" }, 403);
         const ids = [...new Set((Array.isArray(b.memberIds) ? b.memberIds : []).map(String))].slice(0, 20);
         const tagged = ids.map((id) => activeMembers.find((member) => member.id === id && member.id !== account.id && project.members.some((entry) => entry.memberId === id && entry.role !== "Client")));
         if (!ids.length || tagged.some((member) => !member)) return J({ error: "Choose teammates from this project to tag" }, 400);
@@ -1877,7 +1887,7 @@ async function h(req, p, m) {
         const task = (note.tasks || []).find((item) => item.id === String(b.taskId || ""));
         const text = String(b.text || "").trim().slice(0, 2000);
         if (!task || !text) return J({ error: "Task or comment is missing" }, 400);
-        if (!isManager && task.assigneeId !== account.id && !(task.mentions || []).includes(account.id)) return J({ error: "You can comment only on tasks assigned to you or that you were tagged on" }, 403);
+        if (!isManager && !isTaskAssignee(task, account.id) && !(task.mentions || []).includes(account.id)) return J({ error: "You can comment only on tasks assigned to you or that you were tagged on" }, 403);
         const mentioned = newMentions("", text, team, account.id);
         task.comments = [...(task.comments || []), { id: uid().slice(0, 12), by: me.name, byId: account.id, text, createdAt: new Date().toISOString(), ...(mentioned.length ? { mentions: mentioned.map((person) => person.id) } : {}) }].slice(-100);
         addMentions(task, mentioned);
@@ -1885,9 +1895,9 @@ async function h(req, p, m) {
         await save(d);
         await tellMentioned(note, task, mentioned, "comment", text);
         // The Admins and Collaborators hear about a team member's comment, and the assignee about anyone else's.
-        const assignee = task.assigneeId && task.assigneeId !== account.id ? d.members.find((member) => member.id === task.assigneeId && member.status !== "disabled") : null;
+        const assignees = taskAssigneeIds(task).filter((memberId) => memberId !== account.id).map((memberId) => d.members.find((member) => member.id === memberId && member.status !== "disabled")).filter(Boolean);
         // Anyone mentioned already got their own email above.
-        const to = [...(isManager ? [] : projectManagers(d, project, account.id)), ...(assignee ? [assignee] : [])].filter((person, index, list) => list.findIndex((item) => item.id === person.id) === index && !mentioned.some((item) => item.id === person.id));
+        const to = [...(isManager ? [] : projectManagers(d, project, account.id)), ...assignees].filter((person, index, list) => list.findIndex((item) => item.id === person.id) === index && !mentioned.some((item) => item.id === person.id));
         await notifyTask({
           to, subject: `${me.name} commented on a task: ${task.title}`,
           intro: `<b>${emailHtml(me.name)}</b> commented on a task${inNoteHtml(note)}:</p><p style="margin:0 0 14px;padding:10px 12px;border-left:3px solid #4f46e5;background:#f8f9fd">${emailHtml(text)}`,
@@ -1902,7 +1912,7 @@ async function h(req, p, m) {
         // storage there is no link and the browser posts the file to /api/meeting-task-file instead.
         const task = (note.tasks || []).find((item) => item.id === String(b.taskId || ""));
         if (!task) return J({ error: "Task not found" }, 404);
-        if (!isManager && task.assigneeId !== account.id) return J({ error: "You can attach files only to tasks assigned to you" }, 403);
+        if (!isManager && !isTaskAssignee(task, account.id)) return J({ error: "You can attach files only to tasks assigned to you" }, 403);
         if ((task.attachments || []).length >= 20) return J({ error: "A task can have up to 20 attachments" }, 400);
         const name = String(b.name || "file").slice(0, 200), type = String(b.type || "").slice(0, 120);
         if (b.action === "task-file-start") {
@@ -1964,14 +1974,14 @@ async function h(req, p, m) {
             return !submitted || (!canEditMemberContent(previous.memberId) && JSON.stringify(submitted) !== JSON.stringify(previous));
           })) return J({ error: "Temporary edit access only allows changes to your own member card" }, 403);
           const taskSignature = (task) => JSON.stringify({
-            title: task.title, description: task.description || "", assigneeId: task.assigneeId || "",
+            title: task.title, description: task.description || "", assignees: taskAssigneeIds(task).join(","),
             dueDate: task.dueDate || "", status: task.status || "Open", priority: task.priority || "Medium",
             comments: task.comments || [], remindersSent: task.remindersSent || [],
           });
           if (tasks.length !== previousTasks.length || previousTasks.some((previous) => {
             const submitted = tasks.find((task) => task.id === previous.id);
-            return !submitted || (previous.assigneeId === account.id
-              ? submitted.assigneeId !== account.id
+            return !submitted || (isTaskAssignee(previous, account.id)
+              ? taskAssigneeIds(submitted).join(",") !== taskAssigneeIds(previous).join(",")
               : taskSignature(submitted) !== taskSignature(previous));
           })) return J({ error: "Temporary edit access only allows changes to tasks assigned to you; you cannot add, remove, reassign, or edit another member's tasks" }, 403);
         }

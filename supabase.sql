@@ -1188,6 +1188,11 @@ as $$
       join due_tickets ticket on ticket.project_id = assignment.project_id and ticket.id = assignment.ticket_id
     union
     select task.assignee_id from due_tasks task
+    union
+    -- A task can be for several members (payload.assigneeIds); each of them gets the reminder.
+    select jsonb_array_elements_text(
+      case when jsonb_typeof(task.payload->'assigneeIds') = 'array' then task.payload->'assigneeIds' else '[]'::jsonb end
+    ) from due_tasks task
   )
   select jsonb_build_object(
     'organizations', coalesce((

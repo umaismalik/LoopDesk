@@ -1148,9 +1148,9 @@ export default function Page() {
       setMeetingSelected(saved);
       setMeetings((items) => items.map((item) => item.id === saved.id && item.occurrenceDate === saved.occurrenceDate ? saved : item));
       const emailFailures = (r.summaryEmailsFailed || 0) + (r.taskEmailsFailed || 0);
-      setMeetingError(emailFailures ? `Notes were saved to the monthly Meeting Notes list, but ${emailFailures} summary or task assignment email(s) failed. ${r.emailErrors?.[0] || "Check the server email configuration."}` : "");
+      setMeetingError(emailFailures ? `Notes were saved to Team Tasks, but ${emailFailures} summary or task assignment email(s) failed. ${r.emailErrors?.[0] || "Check the server email configuration."}` : "");
       const emailSent = (r.summaryEmailsSent || 0) + (r.taskEmailsSent || 0);
-      setMeetingNotice(emailFailures ? "" : `Notes saved to the monthly Meeting Notes list.${emailSent ? ` ${emailSent} summary or task email(s) sent.` : ""}`);
+      setMeetingNotice(emailFailures ? "" : `Notes saved to Team Tasks.${emailSent ? ` ${emailSent} summary or task email(s) sent.` : ""}`);
     } catch (error) { setMeetingError(error.message || "Could not save meeting notes"); }
     finally { setMeetingBusy(false); }
   };
@@ -1712,7 +1712,7 @@ export default function Page() {
     </div></div>
   );
 
-  const nav = client ? [["portal", "My Tickets"], ...(canUseMeetings ? [["meetings", "Meetings"]] : [])] : [["all", "Dashboard"], ["issue", "Issues"], ["feature", "Features"], ["files", "Attachments"], ["team", "Team"], ["chat", "Team Chat"], ...(canUseMeetings ? [["meetings", "Meetings"], ["meeting-notes", "Meeting Notes"]] : []), ...(admin ? [["activity", "Activity"]] : []), ...(isPlatformAdmin ? [["platform", "Super Admin"]] : [])];
+  const nav = client ? [["portal", "My Tickets"], ...(canUseMeetings ? [["meetings", "Meetings"]] : [])] : [["all", "Dashboard"], ["issue", "Issues"], ["feature", "Features"], ["files", "Attachments"], ["team", "Team"], ["chat", "Team Chat"], ...(canUseMeetings ? [["meetings", "Meetings"], ["meeting-notes", "Team Tasks"]] : []), ...(admin ? [["activity", "Activity"]] : []), ...(isPlatformAdmin ? [["platform", "Super Admin"]] : [])];
   const firstOfMonth = new Date(meetingMonth.getFullYear(), meetingMonth.getMonth(), 1);
   const calendarStart = new Date(firstOfMonth); calendarStart.setDate(firstOfMonth.getDate() - ((firstOfMonth.getDay() + 6) % 7));
   const calendarDates = Array.from({ length: 42 }, (_, i) => { const date = new Date(calendarStart); date.setDate(calendarStart.getDate() + i); return date; });
@@ -1773,7 +1773,7 @@ export default function Page() {
           <span className="mobile-view">{activeProject?.name}</span>
         </div>
         {view !== "chat" && <header className="top">
-          <div><h1>{{ all: "Support Dashboard", issue: "Issues Log", feature: "Features Log", team: "Team & Roles", meetings: "Meeting Calendar", "meeting-notes": "Meeting Notes & Tasks", activity: "Activity Log", files: "Attachments", account: "My Account", portal: "My Tickets", chat: "Team Chat", platform: "Super Admin" }[view]}</h1><p><b>{activeOrganization?.name}</b> · <b>{activeProject?.name}</b> · Signed in as <b>{me.name}</b> <span className={"pill " + roleClass(me.role)}>{me.role}</span>{isPlatformAdmin && <span className="pill rSuperAdmin">Super Admin</span>}</p></div>
+          <div><h1>{{ all: "Support Dashboard", issue: "Issues Log", feature: "Features Log", team: "Team & Roles", meetings: "Meeting Calendar", "meeting-notes": "Team Tasks", activity: "Activity Log", files: "Attachments", account: "My Account", portal: "My Tickets", chat: "Team Chat", platform: "Super Admin" }[view]}</h1><p><b>{activeOrganization?.name}</b> · <b>{activeProject?.name}</b> · Signed in as <b>{me.name}</b> <span className={"pill " + roleClass(me.role)}>{me.role}</span>{isPlatformAdmin && <span className="pill rSuperAdmin">Super Admin</span>}</p></div>
           <div className="top-actions">
             {["issue", "feature", "portal"].includes(view) && <div className="acts">
               {view !== "issue" && <button className={"btn" + (view === "portal" ? " alt" : "")} onClick={() => setModal(blank("feature"))}>+ New Feature</button>}
@@ -1907,7 +1907,7 @@ export default function Page() {
             </header>
             {meetingError && <div className="meeting-alert" role="alert"><b>Action needed</b><span>{meetingError}</span></div>}
             {meetingNotice && <div className="meeting-success" role="status">{meetingNotice}</div>}
-            {!canEditMeetingContent && <div className="meeting-access-banner"><div><b>View-only meeting cards</b><span>Only Admins and Collaborators can edit meeting cards and notes. Request a one-hour approval from a project admin; you can still change status on tasks assigned to you in Meeting Notes.</span></div><button type="button" className="btn" disabled={meetingBusy || meetingEditRequests.some((item) => item.projectId === projectId && item.memberId === me.id && item.status === "pending")} onClick={requestMeetingEditAccess}>{meetingEditRequests.some((item) => item.projectId === projectId && item.memberId === me.id && item.status === "pending") ? "Request pending" : "Request 1-hour edit access"}</button></div>}
+            {!canEditMeetingContent && <div className="meeting-access-banner"><div><b>View-only meeting cards</b><span>Only Admins and Collaborators can edit meeting cards and notes. Request a one-hour approval from a project admin; you can still change status on tasks assigned to you in Team Tasks.</span></div><button type="button" className="btn" disabled={meetingBusy || meetingEditRequests.some((item) => item.projectId === projectId && item.memberId === me.id && item.status === "pending")} onClick={requestMeetingEditAccess}>{meetingEditRequests.some((item) => item.projectId === projectId && item.memberId === me.id && item.status === "pending") ? "Request pending" : "Request 1-hour edit access"}</button></div>}
             {!["Admin", "Collaborator"].includes(me.role) && meetingEditAccess && meetingEditAccessExpiresAt && <div className="meeting-access-banner active"><div><b>Temporary edit access is active</b><span>Expires {new Date(meetingEditAccessExpiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.</span></div></div>}
             <div className="meeting-workspace-grid">
               <div className="meeting-workspace-main">
@@ -1955,7 +1955,7 @@ export default function Page() {
                       <label>Previous task update (one per line)<textarea disabled={!canEditMeetingContent || (!["Admin", "Collaborator"].includes(me.role) && card.memberId !== me.id)} rows="2" value={(card.points || []).join("\n")} onChange={(event) => setParticipantSummaries((items) => items.map((item) => item.memberId === card.memberId ? { ...item, points: event.target.value.split("\n") } : item))} placeholder="Summarize progress or blockers from the last task" /></label>
                       <label>Task description / context<textarea disabled={!canEditMeetingContent || (!["Admin", "Collaborator"].includes(me.role) && card.memberId !== me.id)} rows="2" value={card.description || ""} onChange={(event) => setParticipantSummaries((items) => items.map((item) => item.memberId === card.memberId ? { ...item, description: event.target.value } : item))} placeholder="Add notes or context for the assigned task" /></label>
                       <label>Priority for upcoming tasks<select disabled={!canEditMeetingContent || (!["Admin", "Collaborator"].includes(me.role) && card.memberId !== me.id)} value={card.priority || "Medium"} onChange={(event) => setParticipantSummaries((items) => items.map((item) => item.memberId === card.memberId ? { ...item, priority: event.target.value } : item))}><option>High</option><option>Medium</option><option>Low</option></select></label>
-                      <label>Next tasks (one per line)<textarea disabled={!canEditMeetingContent || (!["Admin", "Collaborator"].includes(me.role) && card.memberId !== me.id)} rows="2" value={(card.tasks || []).join("\n")} onChange={(event) => setParticipantSummaries((items) => items.map((item) => item.memberId === card.memberId ? { ...item, tasks: event.target.value.split("\n") } : item))} placeholder="Write the next action; details and deadline can be managed in Meeting Notes" /></label>
+                      <label>Next tasks (one per line)<textarea disabled={!canEditMeetingContent || (!["Admin", "Collaborator"].includes(me.role) && card.memberId !== me.id)} rows="2" value={(card.tasks || []).join("\n")} onChange={(event) => setParticipantSummaries((items) => items.map((item) => item.memberId === card.memberId ? { ...item, tasks: event.target.value.split("\n") } : item))} placeholder="Write the next action; details and deadline can be managed in Team Tasks" /></label>
                       {!!(card.suggested || []).length && <div className="meeting-suggested">
                         <b>Suggested tasks from the recording <small>Only approved (✓) tasks are created</small></b>
                         {card.suggested.map((line) => <div key={line} className="meeting-suggested-row">
