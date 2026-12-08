@@ -5,6 +5,7 @@ import MonthlyTaskReport from "./MonthlyTaskReport";
 import MentionField, { MentionText } from "./MentionField";
 import MemberPicker from "./MemberPicker";
 import { isTaskAssignee, taskAssigneeIds, withAssignees } from "../lib/task-assignees";
+import { xlsxBlob } from "../lib/xlsx";
 import { TASK_FILE_ACCEPT, taskFileError, taskFileKind } from "../lib/limits";
 
 const currentMonth = () => {
@@ -47,11 +48,6 @@ const dueLabel = (value) => {
   if (!value) return "No deadline";
   const date = new Date(value);
   return Number.isFinite(date.getTime()) ? date.toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "No deadline";
-};
-const csvCell = (value) => {
-  let text = String(value ?? "");
-  if (/^[\t\r\n ]*[=+\-@]/.test(text)) text = "'" + text;
-  return `"${text.replace(/"/g, '""')}"`;
 };
 
 const Icon = ({ d, size = 16 }) => <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
@@ -622,50 +618,52 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
         hasMore = !!result.pagination?.hasMore;
         offset += result.pagination?.limit || 50;
       }
-      const rows = [];
-      reportNotes.forEach((note) => {
-        const noteTasks = note.tasks || [];
-        const cards = note.participantSummaries || [];
-        const reportCards = cards.filter((card) => !reportMember || card.memberId === reportMember);
-        const memberUpdates = new Map(reportCards.map((card) => [card.memberId, card]));
-        const filteredTasks = noteTasks.filter((task) => !reportMember || isTaskAssignee(task, reportMember));
-        if (!filteredTasks.length) {
-          if (reportCards.length) {
-            reportCards.forEach((card) => rows.push([
-              note.date, note.title, card.name, members.find((item) => item.id === card.memberId)?.email || "",
-              (card.points || []).join(" | "), "", card.description || "", note.summary || "",
-              card.priority || "", "", "",
-            ]));
-          } else if (!reportMember) rows.push([note.date, note.title, "", "", "", "", "", note.summary || "", "", "", ""]);
-          return;
-        }
-        // A task for several members gives one row per member.
-        filteredTasks.flatMap((task) => {
-          const ids = taskAssigneeIds(task).filter((id) => !reportMember || id === reportMember);
-          return (ids.length ? ids : [""]).map((memberId) => ({ task, memberId }));
-        }).forEach(({ task, memberId }) => {
-          const member = members.find((item) => item.id === memberId);
-          const card = memberUpdates.get(memberId) || cards.find((item) => item.memberId === memberId);
-          const previousUpdates = (card?.points || []).join(" | ");
-          const legacyDescriptionLines = new Set([
-            ...String(note.summary || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean),
-            ...(card?.points || []).map((line) => String(line).trim()).filter(Boolean),
-          ]);
-          const taskDescription = card?.description || String(task.description || "").split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !legacyDescriptionLines.has(line)).join(" | ");
-          rows.push([
-            note.date, note.title, member?.name || card?.name || "", member?.email || "",
-            previousUpdates, task.title, taskDescription, note.summary || "",
-            task.priority || card?.priority || "Medium", task.status || "Open", task.dueDate || "",
-          ]);
-        });
+      // Only tasks (from meetings or added directly), one row per assignee; no meeting notes or updates.
+      const rows = reportNotes.flatMap((note) => (note.tasks || []).flatMap((task) => {
+        const ids = taskAssigneeIds(task).filter((id) => !reportMember || id === reportMember);
+        if (reportMember && !ids.length) return [];
+        return (ids.length ? ids : [""]).map((memberId) => ({
+          assignee: memberId ? memberOf(memberId)?.name || "Former member" : "Unassigned",
+          createdAt: task.createdAt || note.date,
+          values: [
+            task.title,
+            String(task.description || "").trim(),
+            memberId ? memberOf(memberId)?.name || "Former member" : "Unassigned",
+            task.priority || "Medium",
+            task.status || "Open",
+            task.createdAt || note.date,
+            task.createdByName || memberOf(task.createdBy)?.name || "",
+            task.dueDate || "",
+            task.status === "Completed" ? task.completedAt || "" : "",
+            note.kind === "task-list" ? "Added directly" : note.title,
+          ],
+        }));
+      })).sort((a, b) => a.assignee.localeCompare(b.assignee) || String(a.createdAt).localeCompare(String(b.createdAt)));
+      const periodLabel = reportPeriod === "month" ? monthTitle(month) : weekTitle(from);
+      const who = reportMember ? memberOf(reportMember)?.name || "One member" : "All team members";
+      const blob = xlsxBlob({
+        name: "Team Tasks",
+        title: `Team Tasks report · ${periodLabel}`,
+        subtitle: `${who} · ${rows.length} task${rows.length === 1 ? "" : "s"} · generated ${new Date().toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}`,
+        columns: [
+          { header: "Task", width: 42 },
+          { header: "Description", width: 50 },
+          { header: "Assigned to", width: 22 },
+          { header: "Priority", width: 11 },
+          { header: "Status", width: 13 },
+          { header: "Created on", width: 14, type: "date" },
+          { header: "Created by", width: 20 },
+          { header: "Deadline", width: 18, type: "datetime" },
+          { header: "Completed on", width: 16, type: "date" },
+          { header: "Source", width: 28 },
+        ],
+        rows: rows.map((row) => row.values),
       });
-      const headers = ["Meeting date", "Meeting", "Team member", "Email", "Previous task update", "Upcoming task", "Task description / context", "Meeting notes", "Priority", "Status", "Deadline"];
-      const content = "\uFEFF" + [headers, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n");
-      const url = URL.createObjectURL(new Blob([content], { type: "text/csv;charset=utf-8" }));
+      const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
-      link.href = url; link.download = `meeting-tasks-${from}-to-${to}.csv`; link.click();
+      link.href = url; link.download = `team-tasks-${from}-to-${to}.xlsx`; link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      setNotice(`${rows.length} report row(s) exported. Open the CSV file in Excel.`);
+      setNotice(rows.length ? `Excel report downloaded with ${rows.length} task${rows.length === 1 ? "" : "s"}.` : "Excel report downloaded; there are no tasks in this period.");
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Could not create report");
     }
@@ -765,7 +763,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
       <label>Period<select value={reportPeriod} onChange={(event) => setReportPeriod(event.target.value)}><option value="month">Month ({monthTitle(month)})</option><option value="week">Week</option></select></label>
       {reportPeriod === "week" && <label>Week of<input type="date" value={reportWeek} onChange={(event) => setReportWeek(event.target.value)} /></label>}
       <label>Team member<select value={reportMember} onChange={(event) => setReportMember(event.target.value)}><option value="">Everyone</option>{activeTeam.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>
-      <button type="button" className="btn" onClick={exportReport}>Download Excel (CSV)</button>
+      <button type="button" className="btn" onClick={exportReport}>Download Excel report</button>
       <button type="button" className={"btn alt" + (monthlyOpen ? " on" : "")} aria-expanded={monthlyOpen} onClick={() => setMonthlyOpen((value) => !value)}>{monthlyOpen ? "Hide monthly report" : "Monthly report"}</button>
     </div>}
     {section === "meetings" && reportOpen && monthlyOpen && <MonthlyTaskReport projectId={projectId} keyValue={keyValue} month={month} refreshKey={`${refreshKey}-${carriedVersion}-${notes.length}`} title={`Task report · ${monthTitle(month)}`} />}
