@@ -518,6 +518,9 @@ input.mn-task-title:focus{border-color:var(--pri)!important;background:#fff!impo
 .mn-add-task-label small{font-weight:400;color:var(--ink-3,var(--mut));margin-left:6px}
 .mn-own-tag{font-size:12px;padding:2px 8px;border-radius:999px;background:var(--card-2);border:1px solid var(--line-2);color:var(--ink-2)}
 .mn-own-tag.locked{opacity:.75}
+.mn-outside-tag{font-size:12px;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--warn-soft);border:1px solid #fed7aa;color:var(--warn)}
+.mn-card.waiting{border-style:dashed;border-color:#fdba74;background:var(--warn-soft)}
+.mn-card.waiting .mn-date{background:#ffedd5;color:var(--warn)}
 @media (max-width:560px){.mn-add-task.own{grid-template-columns:repeat(2,minmax(0,1fr))}.mn-add-task.own>input:first-of-type,.mn-add-task.own .btn{grid-column:1/-1}}
 
 /* Tasks carried over from earlier meetings */

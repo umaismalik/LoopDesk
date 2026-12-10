@@ -37,6 +37,8 @@ const weekTitle = (monday) => {
 // The month a week belongs to: the one holding its Thursday, so most of its days (ISO weeks).
 const monthOfWeek = (monday) => addDays(monday, 3).slice(0, 7);
 const PERIOD_KEY = "rw-mn-period";
+// The card of a week's tasks added outside meetings while that week has no meeting yet.
+const WAITING_TITLE = "Tasks this week · no meeting yet";
 const SECTION_KEY = "rw-mn-section";
 const EMPTY_QUICK = { title: "", description: "", assigneeIds: [], dueDate: "", priority: "Medium", noteId: "" };
 const monthTitle = (value) => new Date(`${value}-01T00:00:00`).toLocaleDateString("en-GB", { month: "long", year: "numeric" });
@@ -635,7 +637,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
             task.createdByName || memberOf(task.createdBy)?.name || "",
             task.dueDate || "",
             task.status === "Completed" ? task.completedAt || "" : "",
-            note.kind === "task-list" ? "Added directly" : note.title,
+            note.kind === "task-list" ? "Added outside meeting (no meeting that week yet)" : task.outsideMeeting ? `${note.title} (added outside meeting)` : note.title,
           ],
         }));
       })).sort((a, b) => a.assignee.localeCompare(b.assignee) || String(a.createdAt).localeCompare(String(b.createdAt)));
@@ -696,7 +698,10 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   const q = search.trim().toLowerCase();
   const meetingNotes = notes.filter((note) => note.kind !== "task-list");
   const isTaskList = selected?.kind === "task-list";
-  const visibleNotes = q ? meetingNotes.filter((note) => `${note.title} ${note.summary || ""} ${note.createdByName || ""} ${(note.tasks || []).map((task) => task.title).join(" ")}`.toLowerCase().includes(q)) : meetingNotes;
+  // A week whose tasks were added outside meetings and that has no meeting yet shows as its own card; its
+  // tasks move into the week's meeting once there is one.
+  const listedNotes = notes.filter((note) => note.kind !== "task-list" || (note.tasks || []).length);
+  const visibleNotes = q ? listedNotes.filter((note) => `${note.title} ${note.summary || ""} ${note.createdByName || ""} ${(note.tasks || []).map((task) => task.title).join(" ")}`.toLowerCase().includes(q)) : listedNotes;
   const selectedTasks = selected?.tasks || [];
   const selectedDone = selectedTasks.filter((task) => task.status === "Completed").length;
   const memberOf = (id) => members.find((item) => item.id === id);
@@ -718,11 +723,12 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   }, [weekStart, period]); // eslint-disable-line react-hooks/exhaustive-deps
   const thisWeek = mondayOf();
   // "+ New task" goes into the week on screen, or in month view into this month (today) or the month's first day.
-  const quickDate = period === "week" ? weekStart : month === currentMonth() ? ymd(new Date()) : `${month}-01`;
+  // In this week it is today, so the task goes into the week's latest meeting held so far.
+  const quickDate = period === "week" ? (weekStart === thisWeek ? ymd(new Date()) : weekStart) : month === currentMonth() ? ymd(new Date()) : `${month}-01`;
   const periodTitle = period === "week" ? weekTitle(weekStart) : monthTitle(month);
 
   // My tasks in the week or month on screen (from its meetings or added outside them): open first, then by due date.
-  const myRows = notes.flatMap((note) => (note.tasks || []).filter(assignedToMe).map((task) => ({ key: note.id + task.id, task, noteId: note.id, date: note.date, source: note.kind === "task-list" ? "" : note.title })))
+  const myRows = notes.flatMap((note) => (note.tasks || []).filter(assignedToMe).map((task) => ({ key: note.id + task.id, task, noteId: note.id, date: note.date, source: note.kind === "task-list" ? "Added outside meeting · waiting for this week's meeting" : task.outsideMeeting ? `${note.title} · added outside meeting` : note.title })))
     .sort((a, b) => (a.task.status === "Completed") - (b.task.status === "Completed") || (a.task.dueDate || "9999").localeCompare(b.task.dueDate || "9999"));
   const activeTeam = members.filter((member) => member.role !== "Client" && member.status === "active");
 
@@ -827,11 +833,12 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
           const done = tasks.filter((task) => task.status === "Completed").length;
           const overdue = tasks.filter(isOverdue).length;
           const date = new Date(note.date + "T00:00:00");
-          return <button type="button" key={note.id} style={{ animationDelay: `${Math.min(index, 10) * 35}ms` }} className={"mn-card" + (selected?.id === note.id ? " selected" : "")} onClick={() => { openNote(note); setTab("overview"); setNotice(""); }}>
+          const waiting = note.kind === "task-list";
+          return <button type="button" key={note.id} style={{ animationDelay: `${Math.min(index, 10) * 35}ms` }} className={"mn-card" + (waiting ? " waiting" : "") + (selected?.id === note.id ? " selected" : "")} onClick={() => { openNote(note); setTab(waiting ? "tasks" : "overview"); setNotice(""); }}>
             <span className="mn-date"><b>{Number.isFinite(date.getTime()) ? date.getDate() : "–"}</b><small>{Number.isFinite(date.getTime()) ? date.toLocaleDateString("en-GB", { month: "short" }) : ""}</small></span>
             <span className="mn-card-body">
-              <b>{note.title}</b>
-              <small>{note.createdByName ? `by ${note.createdByName}` : dateLabel(note.date)}{(note.audioFiles?.length || note.audioFile) ? " · 🎙 recording" : ""}</small>
+              <b>{waiting ? WAITING_TITLE : note.title}</b>
+              <small>{waiting ? `Week of ${weekTitle(note.date)} · added outside meetings, moves into the week's meeting` : note.createdByName ? `by ${note.createdByName}` : dateLabel(note.date)}{(note.audioFiles?.length || note.audioFile) ? " · 🎙 recording" : ""}</small>
               {tasks.length > 0 ? <span className="mn-progress" aria-label={`${done} of ${tasks.length} action items completed`}><i style={{ width: `${Math.round((done / tasks.length) * 100)}%` }} /></span> : null}
               <span className="mn-card-chips"><em>{tasks.length} action item{tasks.length === 1 ? "" : "s"}</em>{tasks.length > 0 && <em className="ok">{done} done</em>}{overdue > 0 && <em className="bad">{overdue} overdue</em>}</span>
             </span>
@@ -846,7 +853,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
       </div> : <article className="mn-detail" key={selected.id}>
         <header className="mn-detail-head">
           <button type="button" className="mn-back" onClick={() => backTo === "tasks" ? showSection("tasks") : openNote(null)}>‹ Back</button>
-          <input className="mn-title" disabled={!canManageContent || isTaskList} maxLength="160" value={selected.title} onChange={(event) => setSelected({ ...selected, title: event.target.value })} aria-label="Note title" />
+          <input className="mn-title" disabled={!canManageContent || isTaskList} maxLength="160" value={isTaskList ? WAITING_TITLE : selected.title} onChange={(event) => setSelected({ ...selected, title: event.target.value })} aria-label="Note title" />
           <div className="mn-detail-meta">
             <span>📅 {dateLabel(selected.date)}</span>
             {selected.createdByName && <span className="mn-by"><i style={{ "--av": avatarColor(selected.createdBy || selected.createdByName) }}>{initials(selected.createdByName)}</i>{selected.createdByName}</span>}
@@ -937,7 +944,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
                 {taskAssigneeIds(task).map((id) => memberOf(id) && <span key={id} className="mn-assignee"><i style={{ "--av": avatarColor(id) }}>{initials(memberOf(id).name)}</i>{memberOf(id).name}</span>)}
               </div>
               <div className="mn-carried-from">
-                <span>Assigned in <b>{task.origin.title}</b> · {dateLabel(task.origin.date)}{task.status !== "Completed" ? ` · pending ${task.pendingDays} day${task.pendingDays === 1 ? "" : "s"}` : ""}</span>
+                <span>{task.origin.waiting ? <>Added outside meetings · week of <b>{weekTitle(task.origin.date)}</b></> : <>{task.outsideMeeting ? "Added outside meeting, in" : "Assigned in"} <b>{task.origin.title}</b> · {dateLabel(task.origin.date)}</>}{task.status !== "Completed" ? ` · pending ${task.pendingDays} day${task.pendingDays === 1 ? "" : "s"}` : ""}</span>
                 <button type="button" className="ic" onClick={() => openOriginal(task)}>Open in its meeting</button>
               </div>
             </article>)}
@@ -977,7 +984,10 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
                     : updateTaskStatus(task, event.target.value)}><option>Open</option><option>In Progress</option><option>Completed</option></select>
                   : <span className={"pill st " + String(task.status || "Open").replace(" ", "")}>{task.status}</span>}
                 <span className={"mn-due" + (isOverdue(task) ? " bad" : "")}>⏰ {isOverdue(task) ? "Overdue · " : ""}{dueLabel(task.dueDate)}</span>
-                {task.createdBy && isTaskAssignee(task, task.createdBy) && <span className="mn-own-tag" title={task.createdAt ? `Added ${new Date(task.createdAt).toLocaleString()}` : ""}>
+                {task.outsideMeeting && <span className="mn-outside-tag" title="This task was not set in the meeting; it was added from Team Tasks during this meeting's week">
+                  Added outside meeting{task.addedOn || task.createdAt ? ` · ${dateLabel(task.addedOn || String(task.createdAt).slice(0, 10))}` : ""}{task.createdBy ? ` · by ${addedByMe(task) ? "you" : task.createdByName || memberOf(task.createdBy)?.name || "member"}` : ""}
+                </span>}
+                {!task.outsideMeeting && task.createdBy && isTaskAssignee(task, task.createdBy) && <span className="mn-own-tag" title={task.createdAt ? `Added ${new Date(task.createdAt).toLocaleString()}` : ""}>
                   {addedByMe(task) ? "Added by you" : `Added by ${task.createdByName || memberOf(task.createdBy)?.name || "member"}`}
                 </span>}
                 {taggedMe(task) && !assignedToMe(task) && <span className="mn-tagged-me">You were tagged</span>}

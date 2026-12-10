@@ -216,9 +216,10 @@ const visibleNote = (note, member) => limitedToOwnTickets(member) ? {
   tasks: (note.tasks || []).filter((task) => taskVisibleTo(task, member)),
   participantSummaries: (note.participantSummaries || []).filter((card) => card.memberId === member.id),
 } : note;
-// Tasks added without a meeting are kept on one list per project per week, dated the week's Monday.
-// `date` is the member's own local day (YYYY-MM-DD).
-const TASK_LIST_TITLE = "Tasks outside meetings";
+// A task added without a meeting goes into a meeting of the week it was added in, marked `outsideMeeting`.
+// While that week has no meeting yet it waits on the week's list (kind "task-list", dated the week's
+// Monday) and moves into the week's meeting once there is one. `date` is the member's own local day (YYYY-MM-DD).
+const TASK_LIST_TITLE = "Tasks this week · no meeting yet";
 const taskListMonday = (date) => {
   const value = String(date || "");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return "";
@@ -227,8 +228,47 @@ const taskListMonday = (date) => {
   day.setUTCDate(day.getUTCDate() - ((day.getUTCDay() + 6) % 7));
   return day.toISOString().slice(0, 10);
 };
-// "in the meeting X" for emails, or nothing for the list of tasks outside meetings.
-const inNoteHtml = (note) => note.kind === "task-list" ? "" : ` in the meeting <b>${emailHtml(note.title)}</b>`;
+const addDaysYmd = (value, days) => {
+  const day = new Date(`${value}T00:00:00Z`);
+  day.setUTCDate(day.getUTCDate() + days);
+  return day.toISOString().slice(0, 10);
+};
+// The meeting a task added on `date` goes into: the week's latest meeting on or before that day, otherwise
+// the week's first meeting (a full meeting, 200 tasks, is skipped). Null when the week has no meeting.
+const weekMeetingNote = (notes, projectId, date) => {
+  const monday = taskListMonday(date);
+  if (!monday) return null;
+  const sunday = addDaysYmd(monday, 6);
+  const week = notes
+    .filter((note) => note.projectId === projectId && note.kind !== "task-list" && note.date >= monday && note.date <= sunday && (note.tasks || []).length < 200)
+    .sort((a, b) => a.date.localeCompare(b.date) || String(a.createdAt || "").localeCompare(String(b.createdAt || "")));
+  return [...week].reverse().find((note) => note.date <= date) || week[0] || null;
+};
+// Moves tasks waiting on a week's list into that week's meeting, among the notes loaded in `d`; a list left
+// empty is removed. Comments, files, status, deadlines and reminders move with the task. True if anything moved.
+const moveWaitingTasks = (d, projectId) => {
+  let moved = false;
+  for (const list of d.meetingNotes.filter((note) => note.projectId === projectId && note.kind === "task-list")) {
+    const keep = [];
+    let movedHere = false;
+    for (const task of list.tasks || []) {
+      const added = /^\d{4}-\d{2}-\d{2}$/.test(task.addedOn || "") ? task.addedOn : String(task.createdAt || "").slice(0, 10);
+      const target = weekMeetingNote(d.meetingNotes, projectId, taskListMonday(added) === list.date ? added : list.date);
+      if (!target) { keep.push(task); continue; }
+      target.tasks = [...(target.tasks || []), { ...task, outsideMeeting: true }];
+      target.updatedAt = new Date().toISOString();
+      movedHere = true;
+    }
+    if (!movedHere) continue;
+    moved = true;
+    list.tasks = keep;
+    list.updatedAt = new Date().toISOString();
+    if (!keep.length) d.meetingNotes = d.meetingNotes.filter((note) => note !== list);
+  }
+  return moved;
+};
+// "in the meeting X" for emails, or nothing for a task added outside a meeting.
+const inNoteHtml = (note, task) => note.kind === "task-list" || task?.outsideMeeting ? "" : ` in the meeting <b>${emailHtml(note.title)}</b>`;
 // Opens one task in Meeting Notes (emails use the full address, notifications the path).
 const meetingTaskLink = (site, note, task, projectId) => `${site || ""}/?meeting-task=${encodeURIComponent(task.id)}&note=${encodeURIComponent(note.id)}&month=${encodeURIComponent(String(note.date || "").slice(0, 7))}&project=${encodeURIComponent(projectId || "")}`;
 // What a member changed on a task, in words for the email and notification.
@@ -448,7 +488,7 @@ ${link ? `<a href="${link}" style="display:inline-block;padding:9px 16px;backgro
     }).join("");
     const subject = assignedTasks.length === 1 ? `Task assigned: ${assignedTasks[0].title} (${title})` : `${assignedTasks.length} tasks assigned: ${title}`;
     const result = await send(member.email, subject, `<p style="margin:0 0 6px">Hello ${emailHtml(member.name)},</p>
-<p style="margin:0 0 14px">${assignedTasks.length === 1 ? "A task was" : "These tasks were"} assigned to you${note?.kind === "task-list" ? "" : ` in the meeting <b>${emailHtml(title)}</b>`}${projectName ? ` (${emailHtml(projectName)})` : ""}:</p>
+<p style="margin:0 0 14px">${assignedTasks.length === 1 ? "A task was" : "These tasks were"} assigned to you${note?.kind === "task-list" || assignedTasks.every((task) => task.outsideMeeting) ? "" : ` in the meeting <b>${emailHtml(title)}</b>`}${projectName ? ` (${emailHtml(projectName)})` : ""}:</p>
 <table role="presentation" style="border-collapse:separate;width:100%;margin:0 0 6px">${rows}</table>`);
     return { sent: result.sent, error: result.error, skipped: false };
   }));
@@ -644,9 +684,9 @@ async function h(req, p, m) {
       }
     } else if (scopedBody.action === "quick-task" && scopedBody.noteId) recordId = String(scopedBody.noteId);
     else if (scopedBody.action === "quick-task") {
-      // A task added without a meeting goes on the week's "Tasks outside meetings" list: load that week.
+      // A task added without a meeting goes into one of that week's meetings (or waits on the week's list): load the week.
       const monday = taskListMonday(scopedBody.date);
-      if (monday) { rangeStart = monday; rangeEnd = monday; }
+      if (monday) { rangeStart = monday; rangeEnd = addDaysYmd(monday, 6); }
     } else recordId = String(scopedBody.noteId || scopedBody.id || scopedBody.meetingId || "");
   }
   if (r === "meeting-recording") {
@@ -997,6 +1037,14 @@ async function h(req, p, m) {
         expiresAt: editGrant?.expiresAt || null,
         requests: d.meetingEditRequests.filter((item) => item.projectId === project.id && (me.role === "Admin" || item.memberId === account.id)),
       };
+      // Tasks waiting for a week's meeting (and older "Tasks outside meetings" lists) move into the week's
+      // meeting once it has one. If saving fails (someone changed the same notes), they stay for next time.
+      if (d.meetingNotes.some((note) => note.projectId === project.id && note.kind === "task-list")) {
+        const before = structuredClone(d.meetingNotes);
+        if (moveWaitingTasks(d, project.id)) {
+          try { await save(d); } catch { d.meetingNotes = before; }
+        }
+      }
       const carriedFor = u.searchParams.get("carried") || "", reportMonth = u.searchParams.get("report") || "";
       // Tasks from meetings before a period (week or month) still open when it began: the period's
       // work includes them, like the monthly report does.
@@ -1600,7 +1648,7 @@ async function h(req, p, m) {
         subject: where === "notes" ? `${me.name} mentioned you in the meeting notes: ${note.title}` : `${me.name} mentioned you on a task: ${task.title}`,
         intro: where === "notes"
           ? `<b>${emailHtml(me.name)}</b> mentioned you in the notes of the meeting <b>${emailHtml(note.title)}</b>. Please take a look.${quote(text)}`
-          : `<b>${emailHtml(me.name)}</b> mentioned you in ${where === "comment" ? "a comment on" : "the description of"} the task <b>${emailHtml(task.title)}</b>${inNoteHtml(note)}. Please take a look.${quote(text)}`,
+          : `<b>${emailHtml(me.name)}</b> mentioned you in ${where === "comment" ? "a comment on" : "the description of"} the task <b>${emailHtml(task.title)}</b>${inNoteHtml(note, task)}. Please take a look.${quote(text)}`,
         note, task: where === "notes" ? { id: "-", title: note.title } : task, projectId: project.id, projectName: project.name, site: browserSiteUrl(u.origin),
         button: where === "notes" ? "View meeting notes" : "View task",
         push: { title: `${me.name} mentioned you`, body: `${where === "notes" ? note.title : task.title} · ${String(text).slice(0, 120)}` },
@@ -1677,6 +1725,9 @@ async function h(req, p, m) {
             // Tags and attachments change only through their own actions, never through a note save.
             mentions: previous?.mentions || [],
             attachments: previous?.attachments || [],
+            // Whether it was added outside a meeting is kept from the stored task too.
+            ...(previous?.outsideMeeting ? { outsideMeeting: true } : {}),
+            ...(previous?.addedOn ? { addedOn: previous.addedOn } : {}),
           };
         });
         return tasks.some((task) => !task) ? null : tasks;
@@ -1687,7 +1738,7 @@ async function h(req, p, m) {
       const tellManagers = (note, task, what, lines = []) => isManager ? null : notifyTask({
         to: projectManagers(d, project, account.id),
         subject: `${me.name} ${what}: ${task.title}`,
-        intro: `<b>${emailHtml(me.name)}</b> ${emailHtml(what)}${inNoteHtml(note)}.`,
+        intro: `<b>${emailHtml(me.name)}</b> ${emailHtml(what)}${inNoteHtml(note, task)}.`,
         lines, note, task, projectId: project.id, projectName: project.name, site,
         push: { title: `${me.name} ${what}`, body: `${task.title}${lines.length ? " · " + lines.join(" · ") : ""}` },
       });
@@ -1735,8 +1786,8 @@ async function h(req, p, m) {
       }
       if (b.action === "quick-task") {
         // A task added without a meeting, by anyone on the team and without approval. A team member adds
-        // it for themselves; an Admin or Collaborator can assign it to anyone. It goes on the week's
-        // "Tasks outside meetings" list, so it shows in that week and carries forward like any action item.
+        // it for themselves; an Admin or Collaborator can assign it to anyone. It goes into a chosen meeting, or into a
+        // meeting of that week marked as added outside it (or waits for the week's meeting), and carries forward.
         const monday = taskListMonday(b.date);
         const title = String(b.title || "").trim().slice(0, 300);
         const description = String(b.description || "").trim().slice(0, 2000);
@@ -1754,8 +1805,16 @@ async function h(req, p, m) {
         // Added to a chosen meeting (so it counts in that meeting's week), or to this week's list.
         let list = b.noteId
           ? d.meetingNotes.find((item) => item.id === String(b.noteId) && item.projectId === project.id)
-          : d.meetingNotes.find((item) => item.projectId === project.id && item.kind === "task-list" && item.date === monday);
+          : null;
         if (b.noteId && !list) return J({ error: "That meeting was not found" }, 404);
+        // Without a chosen meeting: into this week's meeting, marked as added outside it, or onto the week's
+        // waiting list while the week has no meeting yet.
+        const outsideMeeting = !b.noteId;
+        if (outsideMeeting) {
+          moveWaitingTasks(d, project.id);
+          list = weekMeetingNote(d.meetingNotes, project.id, String(b.date))
+            || d.meetingNotes.find((item) => item.projectId === project.id && item.kind === "task-list" && item.date === monday);
+        }
         if (list && (list.tasks || []).length >= 200) return J({ error: "This list already has the maximum number of tasks" }, 400);
         const now = new Date().toISOString();
         if (!list) {
@@ -1771,6 +1830,7 @@ async function h(req, p, m) {
           id: uid().slice(0, 12), title, description, assigneeId: assigneeIds[0] || "", assigneeIds, dueDate, status: "Open", comments: [], priority,
           remindersSent: [], createdBy: account.id, createdByName: me.name, createdAt: now,
           completedAt: "", mentions: [], attachments: [],
+          ...(outsideMeeting ? { outsideMeeting: true, addedOn: String(b.date) } : {}),
         };
         list.tasks = [...previousTasks, task];
         const mentioned = newMentions("", description, team, account.id);
@@ -1781,7 +1841,7 @@ async function h(req, p, m) {
         await tellManagers(list, task, "added a task", [`Priority: ${priority}`, ...(dueDate ? [`Deadline: ${deadlineLabel(dueDate)}`] : []), ...(description ? [description.slice(0, 300)] : [])]);
         // Everyone it is for except whoever added it gets the assignment email.
         const emailed = assigneeIds.some((memberId) => memberId !== account.id)
-          ? await emailAssignedTasks(d, { tasks: [task], previousTasks: [withAssignees({ id: task.id }, assigneeIds.includes(account.id) ? [account.id] : [])], title: list.title, projectName: project.name, note: list, projectId: project.id, site })
+          ? await emailAssignedTasks(d, { tasks: [task], previousTasks: [withAssignees({ id: task.id }, assigneeIds.includes(account.id) ? [account.id] : [])], title: outsideMeeting ? "Team Tasks" : list.title, projectName: project.name, note: list, projectId: project.id, site })
           : [];
         return J({ ok: true, note: visibleNote(list, me), task, taskEmailsSent: emailed.filter((result) => result.sent).length });
       }
