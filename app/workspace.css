@@ -518,7 +518,11 @@ input.mn-task-title:focus{border-color:var(--pri)!important;background:#fff!impo
 .mn-add-task-label small{font-weight:400;color:var(--ink-3,var(--mut));margin-left:6px}
 .mn-own-tag{font-size:12px;padding:2px 8px;border-radius:999px;background:var(--card-2);border:1px solid var(--line-2);color:var(--ink-2)}
 .mn-own-tag.locked{opacity:.75}
-.mn-outside-tag{font-size:12px;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--warn-soft);border:1px solid #fed7aa;color:var(--warn)}
+.mn-outside-tag{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 9px 0 6px;border-radius:999px;background:linear-gradient(135deg,#fff7ed,#ffedd5);box-shadow:inset 0 0 0 1px #fed7aa;color:#c2410c;font-size:11.5px;font-weight:700;letter-spacing:.01em;white-space:nowrap;cursor:default;max-width:100%}
+.mn-outside-tag svg{flex:none;width:14px;height:14px;padding:1px;border-radius:50%;background:#fb923c;color:#fff}
+.mn-outside-tag small{font-size:11px;font-weight:600;color:#9a3412;opacity:.75;padding-left:6px;border-left:1px solid #fdba74}
+@media (max-width:520px){.mn-outside-tag small{display:none}.mn-outside-tag{padding-right:8px}}
+.mn-quick-none{margin:0;padding:10px 12px;border-radius:10px;background:var(--warn-soft);border:1px solid #fed7aa;color:var(--warn);font-size:13px;line-height:1.45}
 .mn-card.waiting{border-style:dashed;border-color:#fdba74;background:var(--warn-soft)}
 .mn-card.waiting .mn-date{background:#ffedd5;color:var(--warn)}
 @media (max-width:560px){.mn-add-task.own{grid-template-columns:repeat(2,minmax(0,1fr))}.mn-add-task.own>input:first-of-type,.mn-add-task.own .btn{grid-column:1/-1}}

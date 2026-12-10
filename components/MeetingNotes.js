@@ -37,8 +37,8 @@ const weekTitle = (monday) => {
 // The month a week belongs to: the one holding its Thursday, so most of its days (ISO weeks).
 const monthOfWeek = (monday) => addDays(monday, 3).slice(0, 7);
 const PERIOD_KEY = "rw-mn-period";
-// The card of a week's tasks added outside meetings while that week has no meeting yet.
-const WAITING_TITLE = "Tasks this week · no meeting yet";
+// The card of an older week's tasks that were added without choosing a meeting.
+const WAITING_TITLE = "Tasks added outside meetings";
 const SECTION_KEY = "rw-mn-section";
 const EMPTY_QUICK = { title: "", description: "", assigneeIds: [], dueDate: "", priority: "Medium", noteId: "" };
 const monthTitle = (value) => new Date(`${value}-01T00:00:00`).toLocaleDateString("en-GB", { month: "long", year: "numeric" });
@@ -337,12 +337,13 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   const addQuickTask = async (event) => {
     event.preventDefault();
     if (!quick.title.trim()) return;
+    if (!quick.noteId) { setError("Choose a meeting for this task"); return; }
     setBusy(true); setError(""); setNotice("");
     const result = await request({
       action: "quick-task", date: quickDate, title: quick.title.trim(), description: quick.description.trim(), priority: quick.priority,
       dueDate: quick.dueDate ? new Date(`${quick.dueDate}T23:59:00`).toISOString() : "",
       ...(canManageContent ? { assigneeIds: quick.assigneeIds || [] } : {}),
-      ...(quick.noteId ? { noteId: quick.noteId } : {}),
+      noteId: quick.noteId,
     });
     setBusy(false);
     if (!result.ok) { setError(result.error || "Could not add the task"); return; }
@@ -637,7 +638,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
             task.createdByName || memberOf(task.createdBy)?.name || "",
             task.dueDate || "",
             task.status === "Completed" ? task.completedAt || "" : "",
-            note.kind === "task-list" ? "Added outside meeting (no meeting that week yet)" : task.outsideMeeting ? `${note.title} (added outside meeting)` : note.title,
+            note.kind === "task-list" ? "Added outside meeting" : task.outsideMeeting ? `${note.title} (added outside meeting)` : note.title,
           ],
         }));
       })).sort((a, b) => a.assignee.localeCompare(b.assignee) || String(a.createdAt).localeCompare(String(b.createdAt)));
@@ -698,8 +699,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   const q = search.trim().toLowerCase();
   const meetingNotes = notes.filter((note) => note.kind !== "task-list");
   const isTaskList = selected?.kind === "task-list";
-  // A week whose tasks were added outside meetings and that has no meeting yet shows as its own card; its
-  // tasks move into the week's meeting once there is one.
+  // An older week's tasks added without choosing a meeting show as their own card, so they can be found.
   const listedNotes = notes.filter((note) => note.kind !== "task-list" || (note.tasks || []).length);
   const visibleNotes = q ? listedNotes.filter((note) => `${note.title} ${note.summary || ""} ${note.createdByName || ""} ${(note.tasks || []).map((task) => task.title).join(" ")}`.toLowerCase().includes(q)) : listedNotes;
   const selectedTasks = selected?.tasks || [];
@@ -723,12 +723,11 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   }, [weekStart, period]); // eslint-disable-line react-hooks/exhaustive-deps
   const thisWeek = mondayOf();
   // "+ New task" goes into the week on screen, or in month view into this month (today) or the month's first day.
-  // In this week it is today, so the task goes into the week's latest meeting held so far.
-  const quickDate = period === "week" ? (weekStart === thisWeek ? ymd(new Date()) : weekStart) : month === currentMonth() ? ymd(new Date()) : `${month}-01`;
+  const quickDate = period === "week" ? weekStart : month === currentMonth() ? ymd(new Date()) : `${month}-01`;
   const periodTitle = period === "week" ? weekTitle(weekStart) : monthTitle(month);
 
   // My tasks in the week or month on screen (from its meetings or added outside them): open first, then by due date.
-  const myRows = notes.flatMap((note) => (note.tasks || []).filter(assignedToMe).map((task) => ({ key: note.id + task.id, task, noteId: note.id, date: note.date, source: note.kind === "task-list" ? "Added outside meeting · waiting for this week's meeting" : task.outsideMeeting ? `${note.title} · added outside meeting` : note.title })))
+  const myRows = notes.flatMap((note) => (note.tasks || []).filter(assignedToMe).map((task) => ({ key: note.id + task.id, task, noteId: note.id, date: note.date, source: note.kind === "task-list" ? "Added outside meeting" : task.outsideMeeting ? `${note.title} · added outside meeting` : note.title })))
     .sort((a, b) => (a.task.status === "Completed") - (b.task.status === "Completed") || (a.task.dueDate || "9999").localeCompare(b.task.dueDate || "9999"));
   const activeTeam = members.filter((member) => member.role !== "Client" && member.status === "active");
 
@@ -783,16 +782,16 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
         <h2>New task <small className="mn-quick-week">{period === "week" ? weekTitle(weekStart) : monthTitle(month)}</small></h2>
         <label>Task<TitleField autoFocus required maxLength="300" value={quick.title} onChange={(event) => setQuick({ ...quick, title: event.target.value })} placeholder="What needs to be done?" /></label>
         {canManageContent && <label>For<MemberPicker label="For" emptyLabel="Nobody yet" value={quick.assigneeIds || []} members={activeTeam.map((member) => member.id === me?.id ? { ...member, name: `${member.name} (me)` } : member)} onChange={(ids) => setQuick({ ...quick, assigneeIds: ids })} /></label>}
-        {!!meetingNotes.length && <label>Meeting <small>(optional)</small><select value={quick.noteId} onChange={(event) => setQuick({ ...quick, noteId: event.target.value })}>
-          <option value="">None</option>
+        {meetingNotes.length ? <label>Meeting<select required value={quick.noteId} onChange={(event) => setQuick({ ...quick, noteId: event.target.value })}>
+          <option value="" disabled>Choose a meeting…</option>
           {meetingNotes.map((note) => <option key={note.id} value={note.id}>{new Date(`${note.date}T12:00:00`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })} · {note.title}</option>)}
-        </select></label>}
+        </select></label> : <p className="mn-quick-none" role="alert">{period === "week" ? "This week has no meeting yet." : "This month has no meeting yet."} Every task goes into a meeting: pick a {period === "week" ? "week" : "month"} that has one, or add the meeting first.</p>}
         <label>Description <small>(optional)</small><MentionField as="textarea" people={mentionPeople} rows="3" maxLength="2000" value={quick.description} onChange={(event) => setQuick((current) => ({ ...current, description: event.target.value }))} placeholder="Details, links, what done looks like… Type @ to mention someone." /></label>
         <div className="mn-quick-row">
           <label>Due date<input type="date" value={quick.dueDate} onChange={(event) => setQuick({ ...quick, dueDate: event.target.value })} /></label>
           <label>Priority<select value={quick.priority} onChange={(event) => setQuick({ ...quick, priority: event.target.value })}><option>High</option><option>Medium</option><option>Low</option></select></label>
         </div>
-        <div className="acts end"><button type="button" className="btn alt" disabled={busy} onClick={() => setQuickOpen(false)}>Cancel</button><button className="btn" disabled={busy || !quick.title.trim()}>{busy ? "Adding…" : "Add task"}</button></div>
+        <div className="acts end"><button type="button" className="btn alt" disabled={busy} onClick={() => setQuickOpen(false)}>Cancel</button><button className="btn" disabled={busy || !quick.title.trim() || !quick.noteId}>{busy ? "Adding…" : "Add task"}</button></div>
       </form>
     </div>}
 
@@ -838,7 +837,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
             <span className="mn-date"><b>{Number.isFinite(date.getTime()) ? date.getDate() : "–"}</b><small>{Number.isFinite(date.getTime()) ? date.toLocaleDateString("en-GB", { month: "short" }) : ""}</small></span>
             <span className="mn-card-body">
               <b>{waiting ? WAITING_TITLE : note.title}</b>
-              <small>{waiting ? `Week of ${weekTitle(note.date)} · added outside meetings, moves into the week's meeting` : note.createdByName ? `by ${note.createdByName}` : dateLabel(note.date)}{(note.audioFiles?.length || note.audioFile) ? " · 🎙 recording" : ""}</small>
+              <small>{waiting ? `Week of ${weekTitle(note.date)} · added outside meetings` : note.createdByName ? `by ${note.createdByName}` : dateLabel(note.date)}{(note.audioFiles?.length || note.audioFile) ? " · 🎙 recording" : ""}</small>
               {tasks.length > 0 ? <span className="mn-progress" aria-label={`${done} of ${tasks.length} action items completed`}><i style={{ width: `${Math.round((done / tasks.length) * 100)}%` }} /></span> : null}
               <span className="mn-card-chips"><em>{tasks.length} action item{tasks.length === 1 ? "" : "s"}</em>{tasks.length > 0 && <em className="ok">{done} done</em>}{overdue > 0 && <em className="bad">{overdue} overdue</em>}</span>
             </span>
@@ -984,9 +983,17 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
                     : updateTaskStatus(task, event.target.value)}><option>Open</option><option>In Progress</option><option>Completed</option></select>
                   : <span className={"pill st " + String(task.status || "Open").replace(" ", "")}>{task.status}</span>}
                 <span className={"mn-due" + (isOverdue(task) ? " bad" : "")}>⏰ {isOverdue(task) ? "Overdue · " : ""}{dueLabel(task.dueDate)}</span>
-                {task.outsideMeeting && <span className="mn-outside-tag" title="This task was not set in the meeting; it was added from Team Tasks during this meeting's week">
-                  Added outside meeting{task.addedOn || task.createdAt ? ` · ${dateLabel(task.addedOn || String(task.createdAt).slice(0, 10))}` : ""}{task.createdBy ? ` · by ${addedByMe(task) ? "you" : task.createdByName || memberOf(task.createdBy)?.name || "member"}` : ""}
-                </span>}
+                {task.outsideMeeting && (() => {
+                  const day = task.addedOn || String(task.createdAt || "").slice(0, 10);
+                  const when = day ? new Date(`${day}T12:00:00`) : null;
+                  const by = task.createdBy ? (addedByMe(task) ? "you" : task.createdByName || memberOf(task.createdBy)?.name || "a member") : "";
+                  const full = `Added outside the meeting${when ? ` on ${dateLabel(day)}` : ""}${by ? ` by ${by}` : ""}`;
+                  return <span className="mn-outside-tag" title={full} aria-label={full}>
+                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+                    <span>Outside meeting</span>
+                    {when && Number.isFinite(when.getTime()) && <small>{when.toLocaleDateString("en-GB", { day: "numeric", month: "short" })}</small>}
+                  </span>;
+                })()}
                 {!task.outsideMeeting && task.createdBy && isTaskAssignee(task, task.createdBy) && <span className="mn-own-tag" title={task.createdAt ? `Added ${new Date(task.createdAt).toLocaleString()}` : ""}>
                   {addedByMe(task) ? "Added by you" : `Added by ${task.createdByName || memberOf(task.createdBy)?.name || "member"}`}
                 </span>}
