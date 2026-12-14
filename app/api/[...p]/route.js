@@ -216,8 +216,11 @@ const visibleNote = (note, member) => limitedToOwnTickets(member) ? {
   tasks: (note.tasks || []).filter((task) => taskVisibleTo(task, member)),
   participantSummaries: (note.participantSummaries || []).filter((card) => card.memberId === member.id),
 } : note;
-// Older tasks added without a meeting were kept on one list per project per week (kind "task-list",
-// dated the week's Monday). New tasks always go into a meeting. `date` is the member's own local day (YYYY-MM-DD).
+// A task added outside meetings goes on that week's "Weekly tasks" card (kind "task-list", dated the
+// week's Monday), marked `outsideMeeting`. It stays there until an Admin or Collaborator moves it into a
+// meeting of that week ("Move to meeting"); the card goes away once empty. If that meeting is deleted,
+// those tasks go back to the card. `date` is the member's own local day (YYYY-MM-DD).
+const TASK_LIST_TITLE = "Weekly tasks";
 const taskListMonday = (date) => {
   const value = String(date || "");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return "";
@@ -225,6 +228,17 @@ const taskListMonday = (date) => {
   if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== value) return "";
   day.setUTCDate(day.getUTCDate() - ((day.getUTCDay() + 6) % 7));
   return day.toISOString().slice(0, 10);
+};
+const addDaysYmd = (value, days) => {
+  const day = new Date(`${value}T00:00:00Z`);
+  day.setUTCDate(day.getUTCDate() + days);
+  return day.toISOString().slice(0, 10);
+};
+// The week's card and its meetings, among the notes loaded in `d`.
+const weekTaskList = (d, projectId, date) => d.meetingNotes.find((note) => note.projectId === projectId && note.kind === "task-list" && note.date === taskListMonday(date));
+const weekMeetings = (d, projectId, date) => {
+  const monday = taskListMonday(date);
+  return monday ? d.meetingNotes.filter((note) => note.projectId === projectId && note.kind !== "task-list" && note.date >= monday && note.date <= addDaysYmd(monday, 6)) : [];
 };
 // "in the meeting X" for emails, or nothing for a task added outside a meeting.
 const inNoteHtml = (note, task) => note.kind === "task-list" || task?.outsideMeeting ? "" : ` in the meeting <b>${emailHtml(note.title)}</b>`;
@@ -791,6 +805,23 @@ async function h(req, p, m) {
   d.tickets = project.tickets; d.files = project.files; d.audit = project.audit;
   const membership = account && project.members.find((x) => x.memberId === account.id && x.status !== "disabled");
   const me = membership ? { ...account, role: membership.role } : null;
+  // All of one week's notes for this project (its meetings and its "Weekly tasks" card), loaded on their
+  // own so tasks can move between the card and a meeting of that week in one save.
+  const loadWeekNotes = async (date) => {
+    const monday = taskListMonday(date);
+    if (!monday) return null;
+    const w = await load(key ? {
+      sessionToken: key, projectId: project.id, ticketOffset: safePageOffset, ticketLimit: pageSize,
+      collection: "meeting-notes", rangeStart: monday, rangeEnd: addDaysYmd(monday, 6), collectionOffset: 0, collectionLimit: 50, recordId: "",
+    } : undefined);
+    if (!w || w._scopeUnauthorized || w._scopeForbidden) return null;
+    w.meetingNotes = w.meetingNotes || [];
+    const weekProject = (w.projects || []).find((item) => item.id === project.id);
+    if (!weekProject) return null;
+    w._activeProject = weekProject; w._activeProjectId = weekProject.id;
+    w.tickets = weekProject.tickets || []; w.files = weekProject.files || []; w.audit = weekProject.audit || [];
+    return w;
+  };
   // A suspended company's members can only sign out until the platform operator reactivates it.
   if (me && !["logout", "logoutall"].includes(r) && !isPlatformAdmin(account.email) && await tenantSuspended(project.organizationId)) {
     return J({ error: "This company workspace is suspended. Please contact LoopDesk support.", suspended: true }, 403);
@@ -1748,33 +1779,73 @@ async function h(req, p, m) {
         if (dueDate && (!/^\d{4}-\d{2}-\d{2}T/.test(dueDate) || !Number.isFinite(new Date(dueDate).getTime()))) return J({ error: "Enter a valid deadline" }, 400);
         if (assigneeIds.length > MAX_TASK_ASSIGNEES) return J({ error: `A task can be for up to ${MAX_TASK_ASSIGNEES} team members` }, 400);
         if (assigneeIds.some((assigneeId) => !activeMembers.some((member) => member.id === assigneeId && project.members.some((entry) => entry.memberId === assigneeId && entry.role !== "Client")))) return J({ error: "Choose people on this team" }, 400);
-        // Every new task goes into a meeting the member chose.
-        if (!b.noteId) return J({ error: "Choose a meeting for this task" }, 400);
-        const list = d.meetingNotes.find((item) => item.id === String(b.noteId) && item.projectId === project.id);
-        if (!list) return J({ error: "That meeting was not found" }, 404);
-        if ((list.tasks || []).length >= 200) return J({ error: "This meeting already has the maximum number of tasks" }, 400);
+        // It goes into the meeting chosen, or (no meeting chosen) on the week's "Weekly tasks" card.
         const now = new Date().toISOString();
+        const outsideMeeting = !b.noteId;
+        const store = outsideMeeting ? await loadWeekNotes(String(b.date)) : d;
+        if (!store) return J({ error: "Could not load this week. Try again." }, 503);
+        let list;
+        if (outsideMeeting) {
+          list = weekTaskList(store, project.id, String(b.date));
+          if (!list) {
+            list = {
+              id: uid().slice(0, 12), projectId: project.id, meetingId: "", kind: "task-list",
+              date: monday, title: TASK_LIST_TITLE, summary: "", transcript: "", participantSummaries: [], tasks: [],
+              createdBy: account.id, createdByName: me.name, createdAt: now, updatedAt: now,
+            };
+            store.meetingNotes.push(list);
+          }
+        } else {
+          list = d.meetingNotes.find((item) => item.id === String(b.noteId) && item.projectId === project.id && item.kind !== "task-list");
+          if (!list) return J({ error: "That meeting was not found" }, 404);
+        }
+        if ((list.tasks || []).length >= 200) return J({ error: outsideMeeting ? "This week's card already has the maximum number of tasks" : "This meeting already has the maximum number of tasks" }, 400);
         const previousTasks = [...(list.tasks || [])];
         const task = {
           id: uid().slice(0, 12), title, description, assigneeId: assigneeIds[0] || "", assigneeIds, dueDate, status: "Open", comments: [], priority,
           remindersSent: [], createdBy: account.id, createdByName: me.name, createdAt: now,
           completedAt: "", mentions: [], attachments: [],
+          ...(outsideMeeting ? { outsideMeeting: true, addedOn: String(b.date) } : {}),
         };
         list.tasks = [...previousTasks, task];
         const mentioned = newMentions("", description, team, account.id);
         addMentions(task, mentioned);
         list.updatedAt = now;
-        await save(d);
+        await save(store);
         await tellMentioned(list, task, mentioned, "description", description);
         await tellManagers(list, task, "added a task", [`Priority: ${priority}`, ...(dueDate ? [`Deadline: ${deadlineLabel(dueDate)}`] : []), ...(description ? [description.slice(0, 300)] : [])]);
         // Everyone it is for except whoever added it gets the assignment email.
         const emailed = assigneeIds.some((memberId) => memberId !== account.id)
-          ? await emailAssignedTasks(d, { tasks: [task], previousTasks: [withAssignees({ id: task.id }, assigneeIds.includes(account.id) ? [account.id] : [])], title: list.title, projectName: project.name, note: list, projectId: project.id, site })
+          ? await emailAssignedTasks(d, { tasks: [task], previousTasks: [withAssignees({ id: task.id }, assigneeIds.includes(account.id) ? [account.id] : [])], title: outsideMeeting ? "Team Tasks" : list.title, projectName: project.name, note: list, projectId: project.id, site })
           : [];
         return J({ ok: true, note: visibleNote(list, me), task, taskEmailsSent: emailed.filter((result) => result.sent).length });
       }
       const note = d.meetingNotes.find((item) => item.id === String(b.noteId || "") && item.projectId === project.id);
       if (!note) return J({ error: "Meeting note not found" }, 404);
+      if (b.action === "move-card-tasks") {
+        // An Admin or Collaborator moves tasks from a week's "Weekly tasks" card into one of that week's
+        // meetings, with their comments, files, status, deadlines and reminders. The card goes once empty.
+        if (!isManager) return J({ error: "Only an Admin or Collaborator can move tasks into a meeting" }, 403);
+        if (note.kind !== "task-list") return J({ error: "Choose a Weekly tasks card" }, 400);
+        const taskIds = new Set((Array.isArray(b.taskIds) ? b.taskIds : []).map(String));
+        if (!taskIds.size) return J({ error: "Choose the tasks to move" }, 400);
+        const w = await loadWeekNotes(note.date);
+        if (!w) return J({ error: "Could not load this week. Try again." }, 503);
+        const list = w.meetingNotes.find((item) => item.id === note.id);
+        const target = weekMeetings(w, project.id, note.date).find((item) => item.id === String(b.targetNoteId || ""));
+        if (!list) return J({ error: "This card was not found" }, 404);
+        if (!target) return J({ error: "Choose a meeting of this week" }, 400);
+        const moving = (list.tasks || []).filter((task) => taskIds.has(task.id));
+        if (!moving.length) return J({ error: "Those tasks are no longer on this card" }, 400);
+        if ((target.tasks || []).length + moving.length > 200) return J({ error: "That meeting cannot hold more than 200 tasks" }, 400);
+        const now = new Date().toISOString();
+        target.tasks = [...(target.tasks || []), ...moving.map((task) => ({ ...task, outsideMeeting: true }))];
+        list.tasks = list.tasks.filter((task) => !taskIds.has(task.id));
+        target.updatedAt = now; list.updatedAt = now;
+        if (!list.tasks.length) w.meetingNotes = w.meetingNotes.filter((item) => item !== list);
+        await save(w);
+        return J({ ok: true, moved: moving.length, note: visibleNote(target, me), card: list.tasks.length ? visibleNote(list, me) : null });
+      }
       if (b.action === "task-status") {
         if (!["Open", "In Progress", "Completed"].includes(b.status)) return J({ error: "Choose Open, In Progress, or Completed" }, 400);
         const task = (note.tasks || []).find((item) => item.id === String(b.taskId || ""));
@@ -2001,11 +2072,38 @@ async function h(req, p, m) {
       }
       if (b.action === "delete") {
         if (me.role !== "Admin") return J({ error: "Only an admin can delete meeting notes" }, 403);
+        // Tasks that were added outside the meeting go back to the week's "Weekly tasks" card (with their
+        // comments, files and status) instead of being deleted with it.
+        const keepTasks = note.kind === "task-list" ? [] : (note.tasks || []).filter((task) => task.outsideMeeting);
+        let movedBack = 0;
+        if (keepTasks.length) {
+          const w = await loadWeekNotes(note.date);
+          const stored = w?.meetingNotes.find((item) => item.id === note.id);
+          if (!stored) return J({ error: "Could not load this week to keep its tasks. Try again." }, 503);
+          const back = (stored.tasks || []).filter((task) => task.outsideMeeting);
+          const now = new Date().toISOString();
+          let list = weekTaskList(w, project.id, note.date);
+          if (!list) {
+            list = {
+              id: uid().slice(0, 12), projectId: project.id, meetingId: "", kind: "task-list",
+              date: taskListMonday(note.date), title: TASK_LIST_TITLE, summary: "", transcript: "", participantSummaries: [], tasks: [],
+              createdBy: account.id, createdByName: me.name, createdAt: now, updatedAt: now,
+            };
+            w.meetingNotes.push(list);
+          }
+          list.tasks = [...(list.tasks || []), ...back.filter((task) => !(list.tasks || []).some((item) => item.id === task.id))];
+          list.updatedAt = now;
+          w.meetingNotes = w.meetingNotes.filter((item) => item.id !== note.id);
+          await save(w);
+          movedBack = back.length;
+        } else {
+          d.meetingNotes = d.meetingNotes.filter((item) => item.id !== note.id); await save(d);
+        }
         const audioIds = new Set([...(note.audioFiles || []), note.audioFile].filter(Boolean).map((clip) => clip.id));
         for (const audioId of audioIds) await delFile(audioId);
-        d.meetingNotes = d.meetingNotes.filter((item) => item.id !== note.id); await save(d);
-        await removeTaskFiles(note.tasks);
-        return J({ ok: true });
+        // Files of the tasks that went back to the card stay.
+        await removeTaskFiles((note.tasks || []).filter((task) => !task.outsideMeeting));
+        return J({ ok: true, movedBack });
       }
       return J({ error: "Invalid meeting note action" }, 400);
     }

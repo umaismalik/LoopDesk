@@ -38,9 +38,11 @@ const weekTitle = (monday) => {
 const monthOfWeek = (monday) => addDays(monday, 3).slice(0, 7);
 const PERIOD_KEY = "rw-mn-period";
 // The card of an older week's tasks that were added without choosing a meeting.
-const WAITING_TITLE = "Tasks added outside meetings";
+const WAITING_TITLE = "Weekly tasks";
 const SECTION_KEY = "rw-mn-section";
-const EMPTY_QUICK = { title: "", description: "", assigneeIds: [], dueDate: "", priority: "Medium", noteId: "" };
+// The "No meeting" choice in "+ New task": the task goes on the week's Weekly tasks card.
+const CARD_CHOICE = "weekly-card";
+const EMPTY_QUICK ={ title: "", description: "", assigneeIds: [], dueDate: "", priority: "Medium", noteId: "" };
 const monthTitle = (value) => new Date(`${value}-01T00:00:00`).toLocaleDateString("en-GB", { month: "long", year: "numeric" });
 const initials = (name) => String(name || "?").split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase();
 const AVATAR_COLORS = ["#4f46e5", "#0f9f8f", "#d97706", "#7c3aed", "#db2777", "#0891b2", "#65a30d"];
@@ -332,25 +334,27 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     setHighlightTask(task.id); setBackTo("tasks");
     setTimeout(() => document.getElementById("mn-task-" + task.id)?.scrollIntoView({ behavior: "smooth", block: "center" }), 150);
   };
-  // "+ New task" adds a task to the week on screen, optionally to one of that week's meetings.
-  const openQuick = () => { setQuick({ ...EMPTY_QUICK, assigneeIds: me?.id ? [me.id] : [] }); setQuickOpen(true); setError(""); setNotice(""); };
+  // "+ New task" adds a task to one of the meetings on screen (the latest is chosen), or to the week's
+  // "Weekly tasks" card ("No meeting"), where it stays until an Admin or Collaborator moves it into a meeting.
+  const openQuick = () => { setQuick({ ...EMPTY_QUICK, assigneeIds: me?.id ? [me.id] : [], noteId: meetingNotes[0]?.id || CARD_CHOICE }); setQuickOpen(true); setError(""); setNotice(""); };
   const addQuickTask = async (event) => {
     event.preventDefault();
     if (!quick.title.trim()) return;
-    if (!quick.noteId) { setError("Choose a meeting for this task"); return; }
+    if (!quick.noteId) { setError("Choose a meeting, or No meeting"); return; }
     setBusy(true); setError(""); setNotice("");
     const result = await request({
       action: "quick-task", date: quickDate, title: quick.title.trim(), description: quick.description.trim(), priority: quick.priority,
       dueDate: quick.dueDate ? new Date(`${quick.dueDate}T23:59:00`).toISOString() : "",
       ...(canManageContent ? { assigneeIds: quick.assigneeIds || [] } : {}),
-      noteId: quick.noteId,
+      noteId: quick.noteId === CARD_CHOICE ? "" : quick.noteId,
     });
     setBusy(false);
     if (!result.ok) { setError(result.error || "Could not add the task"); return; }
     setQuickOpen(false);
     setReload((value) => value + 1); setCarriedVersion((value) => value + 1);
     const forOthers = taskAssigneeIds(result.task).some((id) => id !== me?.id);
-    setNotice(forOthers ? `Task added for ${taskAssigneeIds(result.task).map((id) => id === me?.id ? "you" : memberOf(id)?.name || "a former member").join(", ")}.` : "Task added.");
+    const added = forOthers ? `Task added for ${taskAssigneeIds(result.task).map((id) => id === me?.id ? "you" : memberOf(id)?.name || "a former member").join(", ")}` : "Task added";
+    setNotice(result.task?.outsideMeeting ? `${added} to the week's Weekly tasks card.` : `${added}.`);
   };
   const setRowStatus = async (row, status) => {
     setBusy(true); setError("");
@@ -578,14 +582,39 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     if (!result.ok) { setError(result.error || "Could not remove the file"); return; }
     applyNote(result.note);
   };
+  // "Move to meeting" on a Weekly tasks card (Admins and Collaborators): the chosen tasks go into one of
+  // that week's meetings; the card goes away once it is empty.
+  const [moveCard, setMoveCard] = useState(null);
+  const cardWeekMeetings = (card) => notes.filter((note) => note.kind !== "task-list" && note.date >= card.date && note.date <= addDays(card.date, 6));
+  const openMoveCard = () => {
+    const targets = cardWeekMeetings(selected);
+    setMoveCard({ targetId: targets[0]?.id || "", taskIds: (selected.tasks || []).map((task) => task.id) });
+    setError(""); setNotice("");
+  };
+  const moveCardTasks = async (event) => {
+    event.preventDefault();
+    if (!selected || !moveCard?.targetId || !moveCard.taskIds.length) return;
+    setBusy(true); setError("");
+    const result = await request({ action: "move-card-tasks", noteId: selected.id, targetNoteId: moveCard.targetId, taskIds: moveCard.taskIds });
+    setBusy(false);
+    if (!result.ok) { setError(result.error || "Could not move the tasks"); return; }
+    setMoveCard(null);
+    setNotes((items) => items.map((item) => item.id === result.note.id ? result.note : item.id === selected.id ? result.card : item).filter(Boolean));
+    if (result.card) applyNote(result.card); else { setSelected(null); }
+    setCarriedVersion((value) => value + 1);
+    setNotice(`${result.moved} task${result.moved === 1 ? "" : "s"} moved into ${result.note.title}.${result.card ? "" : " The Weekly tasks card is now empty and has been removed."}`);
+  };
   const deleteNote = async () => {
-    if (!selected || !canDelete || !window.confirm("Delete this meeting note and its saved recording?")) return;
+    const outside = (selected?.tasks || []).filter((task) => task.outsideMeeting).length;
+    if (!selected || !canDelete || !window.confirm(`Delete this meeting note and its saved recording?${outside ? `\n\n${outside} task${outside === 1 ? "" : "s"} added outside the meeting will go back to the week's Weekly tasks card.` : ""}`)) return;
     setBusy(true); setError("");
     const result = await request({ action: "delete", noteId: selected.id });
     setBusy(false);
     if (!result.ok) { setError(result.error || "Could not delete note"); return; }
     setNotes((items) => items.filter((item) => item.id !== selected.id));
-    setSelected(null); setRecordingUrls([]); setNotice("Meeting note deleted.");
+    setSelected(null); setRecordingUrls([]);
+    if (result.movedBack) { setReload((value) => value + 1); setCarriedVersion((value) => value + 1); }
+    setNotice(result.movedBack ? `Meeting note deleted. ${result.movedBack} task${result.movedBack === 1 ? "" : "s"} went back to the week's Weekly tasks card.` : "Meeting note deleted.");
   };
   const updateTaskStatus = async (task, status) => {
     if (!selected) return;
@@ -782,16 +811,35 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
         <h2>New task <small className="mn-quick-week">{period === "week" ? weekTitle(weekStart) : monthTitle(month)}</small></h2>
         <label>Task<TitleField autoFocus required maxLength="300" value={quick.title} onChange={(event) => setQuick({ ...quick, title: event.target.value })} placeholder="What needs to be done?" /></label>
         {canManageContent && <label>For<MemberPicker label="For" emptyLabel="Nobody yet" value={quick.assigneeIds || []} members={activeTeam.map((member) => member.id === me?.id ? { ...member, name: `${member.name} (me)` } : member)} onChange={(ids) => setQuick({ ...quick, assigneeIds: ids })} /></label>}
-        {meetingNotes.length ? <label>Meeting<select required value={quick.noteId} onChange={(event) => setQuick({ ...quick, noteId: event.target.value })}>
-          <option value="" disabled>Choose a meeting…</option>
+<label>Meeting<select required value={quick.noteId} onChange={(event) => setQuick({ ...quick, noteId: event.target.value })}>
           {meetingNotes.map((note) => <option key={note.id} value={note.id}>{new Date(`${note.date}T12:00:00`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })} · {note.title}</option>)}
-        </select></label> : <p className="mn-quick-none" role="alert">{period === "week" ? "This week has no meeting yet." : "This month has no meeting yet."} Every task goes into a meeting: pick a {period === "week" ? "week" : "month"} that has one, or add the meeting first.</p>}
+          <option value={CARD_CHOICE}>No meeting · Weekly tasks card</option>
+        </select></label>
+        {quick.noteId === CARD_CHOICE && <p className="mn-quick-info">{meetingNotes.length ? "" : period === "week" ? "This week has no meeting yet. " : "This month has no meeting yet. "}The task goes on {period === "week" ? "this week's" : `the week of ${weekTitle(mondayOf(quickDate))}'s`} <b>Weekly tasks</b> card. An admin or collaborator can move it into a meeting later.</p>}
         <label>Description <small>(optional)</small><MentionField as="textarea" people={mentionPeople} rows="3" maxLength="2000" value={quick.description} onChange={(event) => setQuick((current) => ({ ...current, description: event.target.value }))} placeholder="Details, links, what done looks like… Type @ to mention someone." /></label>
         <div className="mn-quick-row">
           <label>Due date<input type="date" value={quick.dueDate} onChange={(event) => setQuick({ ...quick, dueDate: event.target.value })} /></label>
           <label>Priority<select value={quick.priority} onChange={(event) => setQuick({ ...quick, priority: event.target.value })}><option>High</option><option>Medium</option><option>Low</option></select></label>
         </div>
         <div className="acts end"><button type="button" className="btn alt" disabled={busy} onClick={() => setQuickOpen(false)}>Cancel</button><button className="btn" disabled={busy || !quick.title.trim() || !quick.noteId}>{busy ? "Adding…" : "Add task"}</button></div>
+      </form>
+    </div>}
+
+    {moveCard && selected?.kind === "task-list" && <div className="ov" onClick={() => !busy && setMoveCard(null)}>
+      <form className="modal project-modal mn-quick mn-move" onClick={(event) => event.stopPropagation()} onSubmit={moveCardTasks} aria-label="Move to meeting">
+        <h2>Move to meeting <small className="mn-quick-week">{weekTitle(selected.date)}</small></h2>
+        <label>Meeting<select required value={moveCard.targetId} onChange={(event) => setMoveCard({ ...moveCard, targetId: event.target.value })}>
+          {cardWeekMeetings(selected).map((note) => <option key={note.id} value={note.id}>{new Date(`${note.date}T12:00:00`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })} · {note.title}</option>)}
+        </select></label>
+        <fieldset className="mn-move-tasks">
+          <legend>Tasks <button type="button" className="mn-move-all" onClick={() => setMoveCard({ ...moveCard, taskIds: moveCard.taskIds.length === selectedTasks.length ? [] : selectedTasks.map((task) => task.id) })}>{moveCard.taskIds.length === selectedTasks.length ? "Select none" : "Select all"}</button></legend>
+          {selectedTasks.map((task) => <label key={task.id} className="mn-move-task">
+            <input type="checkbox" checked={moveCard.taskIds.includes(task.id)} onChange={(event) => setMoveCard({ ...moveCard, taskIds: event.target.checked ? [...moveCard.taskIds, task.id] : moveCard.taskIds.filter((id) => id !== task.id) })} />
+            <span><b>{task.title}</b><small>{taskAssigneeIds(task).map((id) => memberOf(id)?.name || "A former member").join(", ") || "Nobody yet"}</small></span>
+          </label>)}
+        </fieldset>
+        <p className="mn-quick-info">Comments, files, status and deadlines move with each task. Tasks you leave unticked stay on the card.</p>
+        <div className="acts end"><button type="button" className="btn alt" disabled={busy} onClick={() => setMoveCard(null)}>Cancel</button><button className="btn" disabled={busy || !moveCard.targetId || !moveCard.taskIds.length}>{busy ? "Moving…" : `Move ${moveCard.taskIds.length} task${moveCard.taskIds.length === 1 ? "" : "s"}`}</button></div>
       </form>
     </div>}
 
@@ -858,6 +906,10 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
             {selected.createdByName && <span className="mn-by"><i style={{ "--av": avatarColor(selected.createdBy || selected.createdByName) }}>{initials(selected.createdByName)}</i>{selected.createdByName}</span>}
             {selectedTasks.length > 0 && <span className="mn-ring" style={{ "--pct": `${Math.round((selectedDone / selectedTasks.length) * 100)}%` }}><i />{selectedDone}/{selectedTasks.length} done</span>}
             {canDelete && !isTaskList && <button type="button" className="ic dl" disabled={busy} onClick={deleteNote}>Delete</button>}
+            {canManageContent && isTaskList && !!selectedTasks.length && (() => {
+              const none = !cardWeekMeetings(selected).length;
+              return <button type="button" className="btn alt mn-move-card" disabled={busy || none} title={none ? "This week has no meeting yet" : "Move tasks from this card into a meeting of this week"} onClick={openMoveCard}>Move to meeting</button>;
+            })()}
           </div>
           {!isTaskList && <nav className="mn-tabs" role="tablist">
             {[["overview", "Notes"], ["tasks", `Tasks${selectedTasks.length ? ` · ${selectedTasks.length}` : ""}`], ["transcript", recordingUrls.length ? "Recording" : "Transcript"]].map(([id, label]) =>
