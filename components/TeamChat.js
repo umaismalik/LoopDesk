@@ -39,6 +39,9 @@ const CLIP = "M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 
 const DOC = "M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8zM14 2v6h6M8 13h8M8 17h5";
 const PLAY = "M8 5v14l11-7z";
 const TEXT_FILE = /\.(txt|csv|md|log|json)$/i;
+// Browsers ignore the download attribute on another site's link, so storage is asked to send the
+// file as a download instead (it then saves under its original name rather than opening in a tab).
+const downloadUrl = (url, name) => url + (url.includes("?") ? "&" : "?") + "download=" + encodeURIComponent(name || "file");
 const fileSize = (bytes) => bytes >= 1048576 ? `${(bytes / 1048576).toFixed(bytes >= 10485760 ? 0 : 1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 // A file in a message: pictures show a preview, videos a play button, documents an icon.
 function ChatFile({ file, getUrl, onOpen }) {
@@ -731,10 +734,10 @@ export default function TeamChat({ projectId, keyValue, me, members, projectName
       <div className="mn-viewer-box" onClick={(event) => event.stopPropagation()}>
         <header>
           <b title={viewer.file.name}>{viewer.file.name}</b>
-          {viewer.url && <a className="btn alt" href={viewer.url} target="_blank" rel="noreferrer" download={viewer.file.name}>Download</a>}
+          {viewer.url && <a className="btn alt" href={downloadUrl(viewer.url, viewer.file.name)} rel="noreferrer" download={viewer.file.name}>Download</a>}
           <button type="button" className="mn-viewer-close" onClick={() => setViewer(null)} aria-label="Close">×</button>
         </header>
-        <div className="mn-viewer-body">
+        <div className={"mn-viewer-body" + (viewer.text ? " text" : "")}>
           {!viewer.url && <span className="mn-tile-wait big" aria-label="Loading" />}
           {viewer.url && viewer.file.kind === "image" && <img src={viewer.url} alt={viewer.file.name} />}
           {viewer.url && viewer.file.kind === "video" && <video src={viewer.url} controls autoPlay playsInline preload="metadata">Your browser cannot play this video. Use Download.</video>}
