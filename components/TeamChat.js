@@ -38,6 +38,7 @@ const parseBody = (body) => {
 const CLIP = "M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48";
 const DOC = "M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8zM14 2v6h6M8 13h8M8 17h5";
 const PLAY = "M8 5v14l11-7z";
+const TEXT_FILE = /\.(txt|csv|md|log|json)$/i;
 const fileSize = (bytes) => bytes >= 1048576 ? `${(bytes / 1048576).toFixed(bytes >= 10485760 ? 0 : 1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 // A file in a message: pictures show a preview, videos a play button, documents an icon.
 function ChatFile({ file, getUrl, onOpen }) {
@@ -349,24 +350,35 @@ export default function TeamChat({ projectId, keyValue, me, members, projectName
   const uploading = uploads.some((item) => !item.error && !item.fileId);
   const readyFiles = uploads.filter((item) => item.fileId && !item.error);
   const fileLinks = useRef(new Map());
+  // Storage links last an hour, so a remembered link is reused for 50 minutes only.
   const fileUrl = async (file) => {
-    if (fileLinks.current.has(file.id)) return fileLinks.current.get(file.id);
+    const cached = fileLinks.current.get(file.id);
+    if (cached && Date.now() - cached.at < 50 * 60 * 1000) return cached.url;
     const result = await call(`channel=${encodeURIComponent(activeId)}&file=${encodeURIComponent(file.id)}`);
     if (!result.ok || !result.url) return "";
-    fileLinks.current.set(file.id, result.url);
+    fileLinks.current.set(file.id, { url: result.url, at: Date.now() });
     return result.url;
   };
+  // Pictures, videos and plain-text files open here; other documents open in a new tab, or here
+  // with "Open" and "Download" buttons when the browser blocks the new tab.
   const openFile = async (file) => {
-    if (file.kind === "image" || file.kind === "video") {
+    const text = TEXT_FILE.test(file.name || "");
+    if (file.kind === "image" || file.kind === "video" || text) {
       setViewer({ file, url: "" });
       const url = await fileUrl(file);
       if (!url) { setViewer(null); setError("Could not open the file"); return; }
-      setViewer((current) => current?.file.id === file.id ? { file, url } : current);
+      let content = "";
+      if (text) {
+        try { const response = await fetch(url); content = response.ok ? await response.text() : ""; } catch (e) { content = ""; }
+      }
+      setViewer((current) => current?.file.id === file.id ? { file, url, text, content } : current);
       return;
     }
     const tab = window.open("", "_blank");
     const url = await fileUrl(file);
-    if (url && tab) tab.location.href = url; else { tab?.close(); setError("Could not open the file"); }
+    if (!url) { tab?.close(); setError("Could not open the file"); return; }
+    if (tab) { try { tab.opener = null; tab.location.href = url; return; } catch (e) { tab.close(); } }
+    setViewer({ file, url, blocked: true });
   };
   useEffect(() => {
     if (!viewer) return undefined;
@@ -726,6 +738,9 @@ export default function TeamChat({ projectId, keyValue, me, members, projectName
           {!viewer.url && <span className="mn-tile-wait big" aria-label="Loading" />}
           {viewer.url && viewer.file.kind === "image" && <img src={viewer.url} alt={viewer.file.name} />}
           {viewer.url && viewer.file.kind === "video" && <video src={viewer.url} controls autoPlay playsInline preload="metadata">Your browser cannot play this video. Use Download.</video>}
+          {viewer.url && viewer.text && (viewer.content ? <pre className="chat-viewer-text">{viewer.content}</pre>
+            : <div className="chat-viewer-doc"><p>This file could not be shown here.</p><a className="btn" href={viewer.url} target="_blank" rel="noreferrer noopener">Open in a new tab</a></div>)}
+          {viewer.url && viewer.blocked && <div className="chat-viewer-doc"><p>Your browser blocked the new tab.</p><a className="btn" href={viewer.url} target="_blank" rel="noreferrer noopener" onClick={() => setViewer(null)}>Open in a new tab</a></div>}
         </div>
       </div>
     </div>}
