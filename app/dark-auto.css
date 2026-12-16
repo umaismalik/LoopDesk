@@ -235,8 +235,9 @@ html[data-theme="dark"] .pill.rDevOpsDeveloper{background:hsl(204 42% 17%);color
 html[data-theme="dark"] .pill.rUIUXDesigner{background:hsl(269 42% 17%);color:hsl(273 67% 68%)}
 html[data-theme="dark"] .pill.rContentWriter{background:hsl(80 42% 17%);color:hsl(86 69% 77%)}
 html[data-theme="dark"][data-theme="dark"] .meeting-tab-audio-state.on{color:hsl(142 69% 68%)}
-html[data-theme="dark"] .mn-carry-summary li button{background:var(--card)}
-html[data-theme="dark"] .mn-carry-summary li button:hover{background:var(--card-2)}
-html[data-theme="dark"] .mn-carry-summary li small{color:hsl(15 79% 68%)}
+html[data-theme="dark"] .mn-earlier summary:hover{background:var(--card-2)}
+html[data-theme="dark"] .mn-earlier-icon,html[data-theme="dark"] .mn-earlier-chip b{background:hsl(34 42% 17%);color:hsl(15 79% 68%)}
+html[data-theme="dark"] .mn-earlier-late,html[data-theme="dark"] .mn-earlier-chip.late b{background:hsl(0 40% 18%);color:hsl(0 80% 72%)}
+html[data-theme="dark"] .mn-earlier-chip:hover{border-color:hsl(32 40% 35%)}
 html[data-theme="dark"] .mn-task.carried{background:var(--card-2)}
 html[data-theme="dark"] .mn-earlier-tag,html[data-theme="dark"] .mn-member-counts em.mn-earlier-count{background:hsl(34 42% 17%);color:hsl(15 79% 68%)}

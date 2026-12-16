@@ -955,20 +955,32 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
           <div className="mn-add-actions"><button type="button" className="btn alt" disabled={busy} onClick={() => setAddOpen(false)}>Cancel</button><button className="btn" disabled={busy || !taskTitle.trim()}>{busy ? "Saving…" : "Add task"}</button></div>
         </form>}
 
-        {canManageContent && !!carriedPending.length && (tab === "overview" || tab === "tasks") && <details className="mn-carry-alert mn-carry-summary">
+        {canManageContent && !!carriedPending.length && (tab === "overview" || tab === "tasks") && (() => {
+          const overdueCount = carriedPending.filter(isOverdue).length;
+          const shown = carriedByMember.slice(0, 4);
+          return <details className="mn-earlier">
           <summary>
-            <b>Pending from earlier meetings</b>
-            <em>{carriedPending.length} task{carriedPending.length === 1 ? "" : "s"} · {carriedByMember.length} member{carriedByMember.length === 1 ? "" : "s"}</em>
+            <span className="mn-earlier-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg></span>
+            <span className="mn-earlier-text"><b>{carriedPending.length} task{carriedPending.length === 1 ? "" : "s"} pending</b><small>from earlier meetings</small></span>
+            {overdueCount > 0 && <em className="mn-earlier-late">{overdueCount} overdue</em>}
+            <span className="mn-earlier-faces" aria-label={`${carriedByMember.length} member${carriedByMember.length === 1 ? "" : "s"}`}>
+              {shown.map(({ memberId }) => <i key={memberId} style={{ "--av": avatarColor(memberId) }} title={memberOf(memberId)?.name || "Former member"}>{initials(memberOf(memberId)?.name || "?")}</i>)}
+              {carriedByMember.length > shown.length && <i className="more">+{carriedByMember.length - shown.length}</i>}
+            </span>
             <span className="mn-chevron"><Icon d={CHEVRON} /></span>
           </summary>
-          <ul>{carriedByMember.map(({ memberId, tasks }) => <li key={memberId}>
-            <button type="button" onClick={() => showMemberTasks(memberId)}>
-              <i style={{ "--av": avatarColor(memberId) }}>{initials(memberOf(memberId)?.name || "?")}</i>
-              <span>{memberOf(memberId)?.name || "Former member"}</span>
-              <small>{tasks.length} pending{tasks.some(isOverdue) ? ` · ${tasks.filter(isOverdue).length} overdue` : ""}</small>
-            </button>
-          </li>)}</ul>
-        </details>}
+          <div className="mn-earlier-body">
+            {carriedByMember.map(({ memberId, tasks }) => {
+              const late = tasks.filter(isOverdue).length;
+              return <button type="button" key={memberId} className={"mn-earlier-chip" + (late ? " late" : "")} onClick={() => showMemberTasks(memberId)} title={late ? `${late} overdue` : "See tasks"}>
+                <i style={{ "--av": avatarColor(memberId) }}>{initials(memberOf(memberId)?.name || "?")}</i>
+                <span>{memberOf(memberId)?.name || "Former member"}</span>
+                <b>{tasks.length}</b>
+              </button>;
+            })}
+          </div>
+        </details>;
+        })()}
 
         {tab === "overview" && <div className="mn-pane">
           <section className="mn-block">
