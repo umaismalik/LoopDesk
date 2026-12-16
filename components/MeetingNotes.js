@@ -148,8 +148,6 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   const [openMembers, setOpenMembers] = useState(() => new Set());
   const [openGroups, setOpenGroups] = useState(() => new Set());
   const [taskPanels, setTaskPanels] = useState({});
-  // "From earlier meetings" in an open note's tasks starts closed; it can be long.
-  const [carriedListOpen, setCarriedListOpen] = useState(false);
   // The add-a-task form in a meeting stays closed until "+ Add task" is pressed.
   const [addOpen, setAddOpen] = useState(false);
   const [highlightTask, setHighlightTask] = useState("");
@@ -173,7 +171,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   const openNote = (note) => {
     baselineRef.current = note ? JSON.stringify(note) : "";
     setSelected(note); setBackTo("");
-    setOpenMembers(new Set()); setOpenGroups(new Set()); setTaskPanels({}); setHighlightTask(""); setCarriedListOpen(false); setAddOpen(false);
+    setOpenMembers(new Set()); setOpenGroups(new Set()); setTaskPanels({}); setHighlightTask(""); setAddOpen(false);
   };
   const toggleTaskPanel = (taskId, panel) => setTaskPanels((panels) => ({ ...panels, [taskId]: panels[taskId] === panel ? "" : panel }));
 
@@ -316,6 +314,25 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     setNotes((items) => items.map((item) => item.id === result.note.id ? result.note : item));
     setCarriedVersion((version) => version + 1);
     setNotice(status === "Completed" ? `"${task.title}" is completed.` : `"${task.title}" is now ${status}.`);
+  };
+  // A comment on a task from an earlier meeting is saved in that meeting, where the task lives.
+  const addCarriedComment = async (task) => {
+    const draftKey = task.origin.noteId + task.id;
+    const text = (commentDrafts[draftKey] || "").trim();
+    if (!text) return;
+    setBusy(true); setError("");
+    const result = await request({ action: "comment", noteId: task.origin.noteId, taskId: task.id, text });
+    setBusy(false);
+    if (!result.ok) { setError(result.error || "Could not add comment"); return; }
+    setNotes((items) => items.map((item) => item.id === result.note.id ? result.note : item));
+    setCommentDrafts((drafts) => ({ ...drafts, [draftKey]: "" }));
+    setCarriedVersion((version) => version + 1);
+  };
+  // From the summary of earlier tasks: show that member's tasks in the Tasks tab.
+  const showMemberTasks = (memberId) => {
+    setTab("tasks");
+    setOpenGroups((set) => new Set([...set, memberId]));
+    setTimeout(() => document.getElementById("mn-group-" + memberId)?.scrollIntoView({ behavior: "smooth", block: "start" }), 80);
   };
   const openOriginal = (task) => setLocalTarget({ note: task.origin.noteId, month: task.origin.date.slice(0, 7), task: task.id });
   const showSection = (next) => {
@@ -711,6 +728,16 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
         groups.get(key).tasks.push(task);
       });
     });
+    // Tasks from earlier meetings show as cards under their members, after this meeting's own tasks:
+    // still open ones first, then the ones completed since this meeting was held. The task itself stays in its meeting.
+    [...carriedPending, ...carried.filter((task) => task.status === "Completed")].forEach((task) => {
+      taskAssigneeIds(task).forEach((id) => {
+        const member = members.find((item) => item.id === id);
+        const key = member?.id || id;
+        if (!groups.has(key)) groups.set(key, { id: key, name: member?.name || "Former member", tasks: [] });
+        groups.get(key).tasks.push({ ...task, carriedCard: true });
+      });
+    });
     return [...groups.values()];
   })() : [];
   const canEditMember = (memberId) => !!canManageContent || (editAccess && memberId === me?.id);
@@ -928,11 +955,20 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
           <div className="mn-add-actions"><button type="button" className="btn alt" disabled={busy} onClick={() => setAddOpen(false)}>Cancel</button><button className="btn" disabled={busy || !taskTitle.trim()}>{busy ? "Saving…" : "Add task"}</button></div>
         </form>}
 
-        {!isTaskList && !!carriedPending.length && tab === "overview" && <div className="mn-carry-alert" role="status">
-          <b>Still open from earlier meetings</b>
-          <span>{carriedByMember.map(({ memberId, tasks }) => `${memberOf(memberId)?.name || "Former member"} (${tasks.length})`).join(" · ")}</span>
-          <button type="button" className="ic" onClick={() => setTab("tasks")}>See tasks</button>
-        </div>}
+        {canManageContent && !!carriedPending.length && (tab === "overview" || tab === "tasks") && <details className="mn-carry-alert mn-carry-summary">
+          <summary>
+            <b>Pending from earlier meetings</b>
+            <em>{carriedPending.length} task{carriedPending.length === 1 ? "" : "s"} · {carriedByMember.length} member{carriedByMember.length === 1 ? "" : "s"}</em>
+            <span className="mn-chevron"><Icon d={CHEVRON} /></span>
+          </summary>
+          <ul>{carriedByMember.map(({ memberId, tasks }) => <li key={memberId}>
+            <button type="button" onClick={() => showMemberTasks(memberId)}>
+              <i style={{ "--av": avatarColor(memberId) }}>{initials(memberOf(memberId)?.name || "?")}</i>
+              <span>{memberOf(memberId)?.name || "Former member"}</span>
+              <small>{tasks.length} pending{tasks.some(isOverdue) ? ` · ${tasks.filter(isOverdue).length} overdue` : ""}</small>
+            </button>
+          </li>)}</ul>
+        </details>}
 
         {tab === "overview" && <div className="mn-pane">
           <section className="mn-block">
@@ -976,44 +1012,47 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
         </div>}
 
         {tab === "tasks" && <div className="mn-pane">
-          {!!carried.length && <section className={"mn-carried" + (carriedListOpen ? " open" : "")}>
-            <button type="button" className="mn-carried-toggle" aria-expanded={carriedListOpen} onClick={() => setCarriedListOpen((open) => !open)}>
-              <b>From earlier meetings</b>
-              <small>{carriedPending.length} not completed{carried.length > carriedPending.length ? ` · ${carried.length - carriedPending.length} completed since` : ""}</small>
-              <span className="mn-chevron"><Icon d={CHEVRON} /></span>
-            </button>
-            {carriedListOpen && carried.map((task) => <article id={"mn-task-" + task.id} className={"mn-task carried st-" + String(task.status || "Open").replace(" ", "") + (isOverdue(task) ? " overdue" : "")} key={task.origin.noteId + task.id}>
-              <div className="mn-task-top">
-                <p className="mn-task-title">{task.title}</p>
-                                <span className={"pill " + (task.priority || "Medium")}>{task.priority || "Medium"}</span>
-              </div>
-              <div className="mn-task-meta">
-                {assignedToMe(task)
-                  ? <select className={"mn-status st " + String(task.status || "Open").replace(" ", "")} aria-label="Task status" disabled={busy} value={task.status} onChange={(event) => updateCarriedStatus(task, event.target.value)}><option>Open</option><option>In Progress</option><option>Completed</option></select>
-                  : <span className={"pill st " + String(task.status || "Open").replace(" ", "")}>{task.status}</span>}
-                <span className={"mn-due" + (isOverdue(task) ? " bad" : "")}>⏰ {isOverdue(task) ? "Overdue · " : ""}{dueLabel(task.dueDate)}</span>
-                {taskAssigneeIds(task).map((id) => memberOf(id) && <span key={id} className="mn-assignee"><i style={{ "--av": avatarColor(id) }}>{initials(memberOf(id).name)}</i>{memberOf(id).name}</span>)}
-              </div>
-              <div className="mn-carried-from">
-                <span>{task.origin.waiting ? <>Added outside meetings · week of <b>{weekTitle(task.origin.date)}</b></> : <>{task.outsideMeeting ? "Added outside meeting, in" : "Assigned in"} <b>{task.origin.title}</b> · {dateLabel(task.origin.date)}</>}{task.status !== "Completed" ? ` · pending ${task.pendingDays} day${task.pendingDays === 1 ? "" : "s"}` : ""}</span>
-                <button type="button" className="ic" onClick={() => openOriginal(task)}>Open in its meeting</button>
-              </div>
-            </article>)}
-          </section>}
           {!taskGroups.length && <div className="mn-empty-list"><b>No tasks yet</b></div>}
           {taskGroups.length > 1 && <div className="mn-group-tools"><button type="button" className="mn-expand-all" onClick={() => setOpenGroups(openGroups.size === taskGroups.length ? new Set() : new Set(taskGroups.map((group) => group.id)))}>{openGroups.size === taskGroups.length ? "Collapse all" : "Expand all"}</button></div>}
           {taskGroups.map((group) => {
             const open = openGroups.has(group.id) || taskGroups.length === 1;
             const done = group.tasks.filter((task) => task.status === "Completed").length, overdue = group.tasks.filter(isOverdue).length;
-            return <section className={"mn-task-group" + (open ? " open" : "")} key={group.id} style={{ "--av": avatarColor(group.id) }}>
+            const earlier = group.tasks.filter((task) => task.carriedCard && task.status !== "Completed").length;
+            return <section id={"mn-group-" + group.id} className={"mn-task-group" + (open ? " open" : "")} key={group.id} style={{ "--av": avatarColor(group.id) }}>
             <button type="button" className="mn-member-head" aria-expanded={open} disabled={taskGroups.length === 1} onClick={() => setOpenGroups((set) => toggled(set, group.id))}>
               <i>{group.id === "unassigned" ? "?" : initials(group.name)}</i>
               <span className="mn-member-name"><b>{group.name}</b><small>{memberOf(group.id)?.role || (group.id === "unassigned" ? "Not assigned yet" : "Team member")}</small></span>
-              <span className="mn-member-counts"><em>{group.tasks.length} task{group.tasks.length === 1 ? "" : "s"}</em><em className="ok">{done} done</em>{overdue > 0 && <em className="bad">{overdue} overdue</em>}</span>
+              <span className="mn-member-counts"><em>{group.tasks.length} task{group.tasks.length === 1 ? "" : "s"}</em>{earlier > 0 && <em className="mn-earlier-count">{earlier} from earlier</em>}<em className="ok">{done} done</em>{overdue > 0 && <em className="bad">{overdue} overdue</em>}</span>
               <span className="mn-group-progress" aria-label={`${done} of ${group.tasks.length} done`}><i style={{ width: `${Math.round((done / group.tasks.length) * 100)}%` }} /></span>
               {taskGroups.length > 1 && <span className="mn-chevron"><Icon d={CHEVRON} /></span>}
             </button>
             {open && <div className="mn-tasks">{group.tasks.map((task) => {
+              if (task.carriedCard) {
+                const draftKey = task.origin.noteId + task.id;
+                return <article id={"mn-task-" + task.id} className={"mn-task carried st-" + String(task.status || "Open").replace(" ", "") + (isOverdue(task) ? " overdue" : "")} key={draftKey}>
+                <div className="mn-earlier-tag">{task.status === "Completed" ? "From an earlier meeting · completed since" : "From an earlier meeting"}</div>
+                <div className="mn-task-top">
+                  <p className="mn-task-title">{task.title}</p>
+                  <span className={"pill " + (task.priority || "Medium")}>{task.priority || "Medium"}</span>
+                </div>
+                <div className="mn-task-meta">
+                  {assignedToMe(task)
+                    ? <select className={"mn-status st " + String(task.status || "Open").replace(" ", "")} aria-label="Task status" disabled={busy} value={task.status} onChange={(event) => updateCarriedStatus(task, event.target.value)}><option>Open</option><option>In Progress</option><option>Completed</option></select>
+                    : <span className={"pill st " + String(task.status || "Open").replace(" ", "")}>{task.status}</span>}
+                  <span className={"mn-due" + (isOverdue(task) ? " bad" : "")}>⏰ {isOverdue(task) ? "Overdue · " : ""}{dueLabel(task.dueDate)}</span>
+                  {taskAssigneeIds(task).map((id) => memberOf(id) && <span key={id} className="mn-assignee"><i style={{ "--av": avatarColor(id) }}>{initials(memberOf(id).name)}</i>{memberOf(id).name}</span>)}
+                </div>
+                {task.description && <p className="mn-carried-desc"><MentionText text={task.description} people={members} /></p>}
+                <div className="mn-carried-from">
+                  <span>{task.origin.waiting ? <>Added outside meetings · week of <b>{weekTitle(task.origin.date)}</b></> : <>{task.outsideMeeting ? "Added outside meeting, in" : "Assigned in"} <b>{task.origin.title}</b> · {dateLabel(task.origin.date)}</>}{task.status !== "Completed" ? ` · pending ${task.pendingDays} day${task.pendingDays === 1 ? "" : "s"}` : ""}{task.attachments?.length ? ` · ${task.attachments.length} file${task.attachments.length === 1 ? "" : "s"}` : ""}</span>
+                  <button type="button" className="ic" onClick={() => openOriginal(task)}>Open in its meeting</button>
+                </div>
+                {(canManageContent || assignedToMe(task) || taggedMe(task)) && <div className="mn-comments">
+                  {(task.comments || []).map((comment) => <p key={comment.id}><b>{comment.by}</b><small>{dateLabel(comment.createdAt.slice(0, 10))}</small><br /><MentionText text={comment.text} people={members} /></p>)}
+                  <div><MentionField className="mn-comment-field" people={mentionPeople} maxLength="2000" placeholder="Write a comment… Type @ to mention someone" value={commentDrafts[draftKey] || ""} onChange={(event) => setCommentDrafts((drafts) => ({ ...drafts, [draftKey]: event.target.value }))} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addCarriedComment(task); } }} /><button type="button" className="btn alt" disabled={busy || !(commentDrafts[draftKey] || "").trim()} onClick={() => addCarriedComment(task)}>Comment</button></div>
+                </div>}
+              </article>;
+              }
               const panel = taskPanels[task.id] || "";
               const editable = canEditTask(task);
               const updateTask = (changes) => setSelected({ ...selected, tasks: selected.tasks.map((item) => item.id === task.id ? { ...item, ...changes } : item) });

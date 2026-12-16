@@ -464,3 +464,22 @@ textarea.mn-task-title:hover{border-color:var(--line-2)!important}
 textarea.mn-task-title:focus{border-color:var(--pri)!important;background:var(--card)!important}
 .mn-task.st-Completed textarea.mn-task-title{text-decoration:line-through;color:var(--mut)}
 @media (max-width:640px){textarea.mn-grow{font-size:16px}}
+
+/* Team Tasks: tasks from earlier meetings show as cards under their members; Admins and Collaborators get a summary on top */
+.mn-carry-summary{display:block;padding:0}
+.mn-carry-summary summary{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;padding:10px 14px;cursor:pointer;list-style:none}
+.mn-carry-summary summary::-webkit-details-marker{display:none}
+.mn-carry-summary summary em{font-style:normal;font-weight:600;font-size:12px;opacity:.85}
+.mn-carry-summary summary .mn-chevron{margin-left:auto;transition:transform .2s}
+.mn-carry-summary[open] summary .mn-chevron{transform:rotate(180deg)}
+.mn-carry-summary ul{list-style:none;margin:0;padding:0 8px 8px;display:grid;gap:4px}
+.mn-carry-summary li button{display:flex;align-items:center;gap:8px;width:100%;padding:7px 8px;border:0;border-radius:8px;background:#fff;font:inherit;text-align:left;cursor:pointer;color:var(--ink)}
+.mn-carry-summary li button:hover{background:#ffedd5}
+.mn-carry-summary li i{flex:none;display:grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--av,#94a3b8);color:#fff;font-size:10px;font-style:normal;font-weight:700}
+.mn-carry-summary li span{flex:1;min-width:0;font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mn-carry-summary li small{flex:none;font-size:12px;color:#9a3412}
+.mn-task.carried{background:#fffbf5}
+.mn-earlier-tag{justify-self:start;width:max-content;max-width:100%;font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:#ffedd5;color:#9a3412}
+.mn-carried-desc{margin:0;font-size:13px;color:var(--mut);white-space:pre-wrap}
+.mn-member-counts em.mn-earlier-count{background:#ffedd5;color:#9a3412}
+@media (pointer:coarse){.mn-carry-summary summary,.mn-carry-summary li button{min-height:44px}}
