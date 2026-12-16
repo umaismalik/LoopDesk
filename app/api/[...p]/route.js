@@ -1594,11 +1594,12 @@ async function h(req, p, m) {
       const cleanLines = (value, limit, lineLimit) => Array.isArray(value)
         ? value.slice(0, limit).map((line) => String(line).trim().slice(0, lineLimit)).filter(Boolean)
         : [];
-      const cleanCards = (value) => {
+      // A card of someone who has since left the project is kept as it was stored, so the note can still be saved.
+      const cleanCards = (value, previousCards = []) => {
         if (!Array.isArray(value) || value.length > 100) return null;
         const cards = value.map((card) => {
           const member = activeMembers.find((item) => item.id === String(card.memberId));
-          if (!member) return null;
+          if (!member) return previousCards.find((item) => item.memberId === String(card.memberId)) || null;
           return {
             memberId: member.id,
             name: member.name,
@@ -2011,9 +2012,12 @@ async function h(req, p, m) {
       if (!canEditMeetingContent) return J({ error: "Admin or Collaborator access, or a current one-hour admin approval, is required to edit meeting notes and tasks" }, 403);
       if (b.action === "update") {
         const title = String(b.title || "").trim().slice(0, 160), summary = String(b.summary || ""), transcript = String(b.transcript || "");
-        let participantSummaries = cleanCards(b.participantSummaries || []);
+        let participantSummaries = cleanCards(b.participantSummaries || [], note.participantSummaries || []);
         let tasks = cleanTasks(b.tasks || [], note.tasks || []);
-        if (!title || summary.length > 20000 || transcript.length > 50000 || !participantSummaries || !tasks) return J({ error: "Invalid note or action item data" }, 400);
+        if (!title) return J({ error: "The meeting needs a title" }, 400);
+        if (summary.length > 20000 || transcript.length > 50000) return J({ error: "Key points or the transcript are too long" }, 400);
+        if (!participantSummaries) return J({ error: "A member update is for someone who is not on this project" }, 400);
+        if (!tasks) return J({ error: "A task has no title, an invalid deadline, or an assignee who is not on this project. Check the tasks and save again." }, 400);
         const previousTasks = note.tasks || [];
         if (limitedToOwnTickets(me)) {
           // A Developer only received their own action items (and ones they were tagged on) and their own
