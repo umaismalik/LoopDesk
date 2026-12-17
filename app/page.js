@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import PasswordInput, { EyeIcon } from "../components/PasswordInput";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
@@ -264,6 +264,25 @@ const PUSH_TEXT = {
   unsupported: ["Alerts not available", "This browser cannot show notifications. Use Chrome, Edge, Firefox or Safari."],
 };
 // Light / dark switch: remembered on this device; until chosen, the device setting decides.
+// Sidebar icons: one line-drawn icon per menu item, all on the same 24 px grid.
+const NAV_ICON_PATHS = {
+  all: "M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z",
+  issue: "M8 8V6a4 4 0 018 0v2M5 13H2M22 13h-3M5.5 8.5L3 6M18.5 8.5L21 6M5.5 18.5L3 21M18.5 18.5L21 21M7 8h10a1 1 0 011 1v5a6 6 0 01-12 0V9a1 1 0 011-1zM12 12v6",
+  feature: "M12 3l2.3 5.4L20 9l-4.4 3.8L17 18.5 12 15.6 7 18.5l1.4-5.7L4 9l5.7-.6z",
+  files: "M21.4 11.1l-9.2 9.2a6 6 0 01-8.5-8.5l9.2-9.2a4 4 0 015.7 5.7l-9.2 9.2a2 2 0 01-2.8-2.8l8.5-8.5",
+  team: "M16 19v-1a4 4 0 00-4-4H6a4 4 0 00-4 4v1M9 10a3.5 3.5 0 100-7 3.5 3.5 0 000 7zM22 19v-1a4 4 0 00-3-3.9M16 3.1a3.5 3.5 0 010 6.8",
+  chat: "M21 12a8 8 0 01-11.6 7.1L4 20l1-4.6A8 8 0 1121 12zM8.5 12h.01M12 12h.01M15.5 12h.01",
+  meetings: "M15 10l5-3v10l-5-3M3 7a2 2 0 012-2h8a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2z",
+  "meeting-notes": "M9 11l2 2 4-4M5 3h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2zM8 17h8",
+  activity: "M3 12h4l3-8 4 16 3-8h4",
+  platform: "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4",
+  portal: "M4 7a2 2 0 012-2h12a2 2 0 012 2v2a2 2 0 000 4v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2a2 2 0 000-4zM10 5v12",
+  account: "M12 12a4 4 0 100-8 4 4 0 000 8zM4 21a8 8 0 0116 0",
+  signout: "M15 4h3a2 2 0 012 2v12a2 2 0 01-2 2h-3M10 16l-4-4 4-4M6 12h11",
+};
+const NavIcon = ({ name }) => <span className="nav-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d={NAV_ICON_PATHS[name] || NAV_ICON_PATHS.all} /></svg></span>;
+// Menu items are grouped under small headings in the sidebar.
+const NAV_GROUP = { all: "Work", issue: "Work", feature: "Work", files: "Work", portal: "Work", team: "Team", chat: "Team", meetings: "Team", "meeting-notes": "Team", activity: "Admin", platform: "Admin" };
 function ThemeToggle() {
   const [theme, setTheme] = useState("light");
   useEffect(() => { setTheme(document.documentElement.dataset.theme === "dark" ? "dark" : "light"); }, []);
@@ -1753,16 +1772,18 @@ export default function Page() {
             {(activeTenant?.canAddChild || isPlatformAdmin) && !!activeProject && <option value="__delete_project__">Delete project {activeProject.name}…</option>}
           </select>
         </div>
-        {nav.map(([k, l]) => (<button key={k} className={"nav " + (view === k ? "on" : "")} onClick={() => {
+        {nav.map(([k, l], index) => (<Fragment key={k}>{NAV_GROUP[k] !== NAV_GROUP[nav[index - 1]?.[0]] && <div className="nav-group">{NAV_GROUP[k]}</div>}<button className={"nav " + (view === k ? "on" : "")} aria-current={view === k ? "page" : undefined} onClick={() => {
           if (k === "meetings" && view !== "meetings" && recordingState === "idle") {
             setMeetingSelected(null); setMeetingDraft(""); setParticipantSummaries([]); setSelectedMeetingMemberId("");
             setRecordingTranscript(""); setRecordingCards([]); setRecordingNoteId(""); setRecordingSaved(false); setMeetingError(""); setMeetingNotice("");
           }
           setView(k);
-        }}>{l}{k === "platform" ? null : k === "chat" ? chatUnread > 0 && <em className="nav-unread">{chatUnread > 9 ? "9+" : chatUnread}</em> : k !== "meeting-notes" && <em>{k === "files" ? fileTotal : k === "activity" ? auditTotal : k === "team" ? members.length : k === "meetings" ? meetingTotal : k === "all" ? (ticketTypeTotals ? ticketTotal : tickets.length) : ticketTypeTotals && (k === "issue" || k === "feature") ? ticketTypeTotals[k] : tickets.filter((t) => k === "portal" || t.type === k).length}</em>}</button>))}
-        <ThemeToggle />
-        <button className={"nav ghost " + (view === "account" ? "on" : "")} onClick={() => { setAmsg(""); setView("account"); }}>My account</button>
-        <button className="nav ghost" onClick={async () => { await stopPush(); await api("logout", {}, key); clearSession(); location.reload(); }}>Sign out</button>
+        }}><NavIcon name={k} /><span className="nav-label">{l}</span>{k === "platform" ? null : k === "chat" ? chatUnread > 0 && <em className="nav-unread">{chatUnread > 9 ? "9+" : chatUnread}</em> : k !== "meeting-notes" && <em>{k === "files" ? fileTotal : k === "activity" ? auditTotal : k === "team" ? members.length : k === "meetings" ? meetingTotal : k === "all" ? (ticketTypeTotals ? ticketTotal : tickets.length) : ticketTypeTotals && (k === "issue" || k === "feature") ? ticketTypeTotals[k] : tickets.filter((t) => k === "portal" || t.type === k).length}</em>}</button></Fragment>))}
+        <div className="side-foot">
+          <ThemeToggle />
+          <button className={"nav ghost " + (view === "account" ? "on" : "")} onClick={() => { setAmsg(""); setView("account"); }}><NavIcon name="account" /><span className="nav-label">My account</span></button>
+          <button className="nav ghost" onClick={async () => { await stopPush(); await api("logout", {}, key); clearSession(); location.reload(); }}><NavIcon name="signout" /><span className="nav-label">Sign out</span></button>
+        </div>
       </aside>
       <main className={"main" + (view === "chat" ? " chat-mode" : "")}>
         <div className="mobile-bar">

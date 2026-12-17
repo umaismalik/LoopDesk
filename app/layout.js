@@ -4,6 +4,7 @@ import "./chat-bubbles.css";
 import "./refinements.css";
 import "./dark-auto.css";
 import "./dark.css";
+import "./sidebar-glass.css";
 
 // Sets the saved theme (or the device setting) before the page paints, so it never flashes the wrong one.
 const THEME_SCRIPT = `try{var t=localStorage.getItem("rw-theme");if(t!=="light"&&t!=="dark")t=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";document.documentElement.dataset.theme=t;}catch(e){}`;

@@ -1,0 +1,107 @@
+/* ==========================================================================
+   Sidebar · frosted glass
+   A light, see-through sidebar that matches the rest of the app (dark mode
+   gets a smoky glass). Soft colour blobs sit behind it so the frost shows.
+   Loaded last, so it wins over the older dark-blue sidebar rules.
+   ========================================================================== */
+
+/* Colour behind the glass */
+.app::before{content:"";position:fixed;z-index:0;left:-120px;top:-80px;width:520px;height:calc(100vh + 160px);pointer-events:none;
+  background:
+    radial-gradient(260px 260px at 30% 18%,rgba(99,102,241,.28),transparent 70%),
+    radial-gradient(240px 240px at 70% 52%,rgba(168,85,247,.20),transparent 70%),
+    radial-gradient(260px 260px at 25% 88%,rgba(14,165,233,.20),transparent 70%)}
+.app>.main{position:relative;z-index:1}
+
+.side{
+  z-index:40;color:var(--ink-2);padding:18px 12px 14px;gap:2px;
+  background:linear-gradient(180deg,rgba(255,255,255,.74) 0%,rgba(255,255,255,.58) 100%);
+  -webkit-backdrop-filter:blur(26px) saturate(170%);backdrop-filter:blur(26px) saturate(170%);
+  border-right:1px solid rgba(255,255,255,.8);
+  box-shadow:inset -1px 0 0 rgba(15,23,42,.06),10px 0 36px -20px rgba(15,23,42,.22);
+  scrollbar-color:rgba(15,23,42,.18) transparent;
+}
+.side::-webkit-scrollbar-thumb{background:rgba(15,23,42,.18)}
+
+/* Brand */
+.side .brand{color:var(--ink);margin:0 6px 16px}
+.side .brand small{color:var(--mut)}
+.side .brand-mark{background:#fff;box-shadow:0 4px 14px -6px rgba(79,70,229,.45),inset 0 0 0 1px rgba(15,23,42,.06)}
+
+/* Company and project */
+.side .project-picker{background:rgba(255,255,255,.55);border:1px solid rgba(255,255,255,.85);box-shadow:0 1px 2px rgba(15,23,42,.05),0 8px 20px -14px rgba(15,23,42,.25);margin-bottom:6px}
+.side .project-picker label{color:var(--mut)}
+.side .project-picker select{background:rgba(255,255,255,.88);border:1px solid var(--line);color:var(--ink);font-weight:600}
+.side .project-picker select:focus{border-color:var(--pri);box-shadow:0 0 0 3px var(--pri-ring)}
+.side .org-trail{color:var(--mut)}
+.side .add-project{color:var(--pri)}
+
+/* Group headings */
+.nav-group{margin:14px 12px 4px;font-size:10.5px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--mut-2)}
+
+/* Menu items */
+.side .nav{justify-content:flex-start;gap:11px;padding:6px 10px 6px 6px;border-radius:12px;font-size:13.5px;font-weight:600;color:var(--ink-2)}
+.nav-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nav-ic{flex:none;display:grid;place-items:center;width:32px;height:32px;border-radius:10px;background:rgba(255,255,255,.7);color:#64748b;box-shadow:inset 0 0 0 1px rgba(15,23,42,.06);transition:background .18s,color .18s,box-shadow .18s}
+.side .nav:hover{background:rgba(255,255,255,.62);color:var(--ink)}
+.side .nav:hover .nav-ic{color:var(--pri)}
+.side .nav.on{background:rgba(255,255,255,.94);color:var(--pri-ink);box-shadow:0 8px 22px -10px rgba(79,70,229,.45),inset 0 0 0 1px rgba(255,255,255,.95)}
+.side .nav.on::before{content:"";position:absolute;left:-12px;top:50%;width:4px;height:22px;margin-top:-11px;border-radius:0 4px 4px 0;background:linear-gradient(180deg,var(--pri),var(--pri-2))}
+.side .nav.on .nav-ic{background:linear-gradient(135deg,var(--pri),var(--pri-2));color:#fff;box-shadow:0 6px 14px -5px rgba(79,70,229,.6)}
+.side .nav em{background:rgba(15,23,42,.06);color:var(--ink-2)}
+.side .nav.on em{background:var(--pri-soft);color:var(--pri-ink)}
+.side .nav em.nav-unread{background:var(--bad);color:#fff}
+
+/* Footer: theme, account, sign out */
+.side-foot{margin-top:auto;padding-top:10px;border-top:1px solid rgba(15,23,42,.07);display:grid;gap:2px}
+.side .nav.ghost,.side .nav.ghost+.nav.ghost{margin-top:0;color:var(--ink-2)}
+.side .nav.ghost.on,.side .nav.ghost.on:hover{color:var(--pri-ink)}
+.side .nav.ghost:not(.on):hover{color:var(--ink)}
+.side-foot .nav.ghost:last-child:hover .nav-ic{color:var(--bad)}
+.side .theme-toggle{margin-bottom:4px;padding:8px 12px;border:1px solid rgba(255,255,255,.85);border-radius:12px;background:rgba(255,255,255,.55);color:var(--ink-2)}
+.side .theme-toggle:hover{background:rgba(255,255,255,.8);color:var(--ink)}
+.side .theme-toggle i{padding:1px 8px;border-radius:999px;background:rgba(15,23,42,.06);opacity:1;color:var(--ink-2)}
+
+/* Without frosted-glass support, use a solid light panel */
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+  .side{background:#f8f9fd}
+}
+
+/* Phones and tablets: the sidebar slides over the page, so it is frostier */
+@media (max-width:900px){
+  .app::before{display:none}
+  .side{background:rgba(255,255,255,.86)}
+}
+
+/* ---------- Dark mode: smoky glass ---------- */
+html[data-theme="dark"] .app::before{background:
+    radial-gradient(260px 260px at 30% 18%,rgba(99,102,241,.22),transparent 70%),
+    radial-gradient(240px 240px at 70% 52%,rgba(168,85,247,.14),transparent 70%),
+    radial-gradient(260px 260px at 25% 88%,rgba(14,165,233,.12),transparent 70%)}
+html[data-theme="dark"] .side{background:linear-gradient(180deg,rgba(20,26,46,.72) 0%,rgba(14,19,36,.62) 100%);border-right:1px solid rgba(255,255,255,.07);box-shadow:10px 0 36px -20px rgba(0,0,0,.6);color:var(--side-ink);scrollbar-color:rgba(255,255,255,.16) transparent}
+html[data-theme="dark"] .side .brand{color:#fff}
+html[data-theme="dark"] .side .brand small{color:#8e97bd}
+html[data-theme="dark"] .side .brand-mark{background:rgba(255,255,255,.08);box-shadow:inset 0 0 0 1px rgba(255,255,255,.1)}
+html[data-theme="dark"] .side .project-picker{background:rgba(255,255,255,.04);border-color:rgba(255,255,255,.08);box-shadow:none}
+html[data-theme="dark"] .side .project-picker label{color:#8e97bd}
+html[data-theme="dark"] .side .project-picker select{background:rgba(8,12,26,.6);border-color:rgba(255,255,255,.1);color:#fff}
+html[data-theme="dark"] .nav-group{color:#6b7395}
+html[data-theme="dark"] .side .nav{color:var(--side-ink)}
+html[data-theme="dark"] .nav-ic{background:rgba(255,255,255,.06);color:#9aa3c7;box-shadow:inset 0 0 0 1px rgba(255,255,255,.06)}
+html[data-theme="dark"] .side .nav:hover{background:rgba(255,255,255,.06);color:#fff}
+html[data-theme="dark"] .side .nav:hover .nav-ic{color:#c7d2fe}
+html[data-theme="dark"] .side .nav.on{background:rgba(255,255,255,.1);color:#fff;box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}
+html[data-theme="dark"] .side .nav em{background:rgba(255,255,255,.08);color:var(--side-ink)}
+html[data-theme="dark"] .side .nav.on em{background:rgba(255,255,255,.16);color:#fff}
+html[data-theme="dark"] .side-foot{border-top-color:rgba(255,255,255,.07)}
+html[data-theme="dark"] .side .nav.ghost,html[data-theme="dark"] .side .nav.ghost+.nav.ghost{color:var(--side-ink)}
+html[data-theme="dark"] .side .nav.ghost.on,html[data-theme="dark"] .side .nav.ghost:not(.on):hover{color:#fff}
+html[data-theme="dark"] .side .theme-toggle{background:rgba(255,255,255,.04);border-color:rgba(255,255,255,.08);color:var(--side-ink)}
+html[data-theme="dark"] .side .theme-toggle:hover{background:rgba(255,255,255,.08);color:#fff}
+html[data-theme="dark"] .side .theme-toggle i{background:rgba(255,255,255,.08);color:var(--side-ink)}
+@media (max-width:900px){html[data-theme="dark"] .side{background:rgba(16,21,40,.92)}}
+
+@media (prefers-reduced-transparency:reduce){
+  .side{background:#f8f9fd;-webkit-backdrop-filter:none;backdrop-filter:none}
+  html[data-theme="dark"] .side{background:#10162a}
+}
