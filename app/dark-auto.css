@@ -241,3 +241,10 @@ html[data-theme="dark"] .mn-earlier-late,html[data-theme="dark"] .mn-earlier-chi
 html[data-theme="dark"] .mn-earlier-chip:hover{border-color:hsl(32 40% 35%)}
 html[data-theme="dark"] .mn-task.carried{background:var(--card-2)}
 html[data-theme="dark"] .mn-earlier-tag,html[data-theme="dark"] .mn-member-counts em.mn-earlier-count{background:hsl(34 42% 17%);color:hsl(15 79% 68%)}
+html[data-theme="dark"] .mn-trow.on{box-shadow:inset 0 0 0 1px hsl(240 40% 40%)}
+html[data-theme="dark"] .mn-tt-chips button.warn b{background:hsl(34 42% 17%);color:hsl(15 79% 68%)}
+html[data-theme="dark"] .mn-tt-chips button.on,html[data-theme="dark"] .mn-people-chips button.on{background:var(--pri);border-color:var(--pri)}
+html[data-theme="dark"] .mn-tt-earlier{color:hsl(15 79% 68%)!important}
+html[data-theme="dark"] .mn-board-card.on{border-color:hsl(240 40% 45%)}
+@keyframes mn-flash-dark{from{background:hsl(45 40% 20%)}}
+html[data-theme="dark"] .mn-trow.highlight{animation-name:mn-flash-dark}
