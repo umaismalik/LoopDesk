@@ -1,0 +1,104 @@
+/* Top-right tools: theme switch (icon only) and the account menu. */
+.top-tools{display:flex;align-items:center;gap:8px;flex:none}
+.theme-btn,.acct-btn{position:relative;display:inline-flex;align-items:center;justify-content:center;height:40px;border:1px solid rgba(255,255,255,.9);border-radius:999px;background:linear-gradient(180deg,rgba(255,255,255,.88),rgba(255,255,255,.62));color:var(--ink-2,#334155);box-shadow:0 1px 2px rgba(15,23,42,.06),0 6px 16px -8px rgba(79,70,229,.35),inset 0 1px 0 #fff;-webkit-backdrop-filter:blur(14px) saturate(160%);backdrop-filter:blur(14px) saturate(160%);cursor:pointer;font:inherit;transition:transform .18s ease,box-shadow .18s ease,background .18s ease,color .18s ease}
+.theme-btn{width:40px;padding:0;overflow:hidden}
+.theme-btn:hover,.acct-btn:hover{transform:translateY(-1px);color:var(--pri,#4f46e5);box-shadow:0 2px 4px rgba(15,23,42,.06),0 10px 22px -10px rgba(79,70,229,.5),inset 0 1px 0 #fff}
+.theme-btn:active,.acct-btn:active{transform:scale(.95)}
+.theme-btn:focus-visible,.acct-btn:focus-visible,.acct-pop button:focus-visible{outline:2px solid var(--pri,#4f46e5);outline-offset:2px}
+.theme-btn svg{position:absolute;transition:transform .5s cubic-bezier(.34,1.56,.64,1),opacity .3s ease}
+.theme-sun{color:#f59e0b}
+.theme-moon{color:#818cf8;opacity:0;transform:rotate(-90deg) scale(.4)}
+.theme-btn.is-dark .theme-sun{opacity:0;transform:rotate(90deg) scale(.4)}
+.theme-btn.is-dark .theme-moon{opacity:1;transform:none}
+
+.acct-menu{position:relative}
+.acct-btn{gap:4px;padding:0 8px 0 4px}
+.acct-btn.on{border-color:color-mix(in srgb,var(--pri,#4f46e5) 35%,#fff)}
+.acct-av{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:50%;background:linear-gradient(135deg,var(--pri,#4f46e5),#8b5cf6);color:#fff;font-size:12px;font-weight:800;letter-spacing:.02em;box-shadow:0 4px 10px -4px rgba(79,70,229,.7)}
+.acct-av.lg{width:40px;height:40px;font-size:14px;flex:none}
+.acct-chev{transition:transform .2s ease;color:var(--mut,#64748b)}
+.acct-menu.open .acct-chev{transform:rotate(180deg)}
+.acct-pop{position:absolute;top:calc(100% + 8px);right:0;z-index:200;min-width:236px;padding:6px;border:1px solid rgba(255,255,255,.9);border-radius:16px;background:rgba(255,255,255,.86);-webkit-backdrop-filter:blur(22px) saturate(170%);backdrop-filter:blur(22px) saturate(170%);box-shadow:0 24px 48px -16px rgba(15,23,42,.3),0 2px 6px rgba(15,23,42,.06);transform-origin:top right;animation:acct-in .18s cubic-bezier(.2,.9,.3,1.2)}
+@keyframes acct-in{from{opacity:0;transform:translateY(-6px) scale(.96)}to{opacity:1;transform:none}}
+.acct-who{display:flex;align-items:center;gap:10px;padding:10px 10px 12px;margin-bottom:4px;border-bottom:1px solid rgba(15,23,42,.07)}
+.acct-who div{display:grid;min-width:0}
+.acct-who b{font-size:14px;color:var(--ink,#0f172a);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.acct-who small{font-size:12px;color:var(--mut,#64748b);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.acct-who em{justify-self:start;margin-top:4px;padding:1px 8px;border-radius:999px;background:var(--pri-soft,#eef2ff);color:var(--pri,#4f46e5);font-size:11px;font-style:normal;font-weight:700}
+.acct-pop button{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border:0;border-radius:10px;background:none;color:var(--ink-2,#334155);font:inherit;font-size:13.5px;font-weight:600;text-align:left;cursor:pointer}
+.acct-pop button:hover{background:rgba(79,70,229,.08);color:var(--pri,#4f46e5)}
+.acct-pop button.danger:hover{background:rgba(239,68,68,.08);color:var(--bad,#dc2626)}
+.acct-pop button.danger:hover .nav-ic{color:var(--bad,#dc2626)}
+.acct-pop .nav-ic{width:28px;height:28px}
+
+/* Where the tools sit: page header on desktop, phone bar on small screens, sidebar foot in Team Chat. */
+.mobile-tools{display:none}
+.mobile-bar .mobile-tools{display:flex;margin-left:6px}
+.mobile-bar .theme-btn,.mobile-bar .acct-btn{height:36px}
+.mobile-bar .theme-btn{width:36px}
+.mobile-bar .acct-av{width:26px;height:26px;font-size:11px}
+@media(max-width:900px){.desk-tools,.side-tools{display:none!important}}
+.side-tools{display:flex!important;align-items:center;justify-content:space-between;gap:8px}
+.side-tools .acct-pop{top:auto;bottom:calc(100% + 8px);left:auto;right:0;transform-origin:bottom right}
+
+html[data-theme="dark"] .theme-btn,html[data-theme="dark"] .acct-btn{border-color:rgba(255,255,255,.1);background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,.03));color:#cbd5e1;box-shadow:0 1px 2px rgba(0,0,0,.3),inset 0 1px 0 rgba(255,255,255,.06)}
+html[data-theme="dark"] .theme-btn:hover,html[data-theme="dark"] .acct-btn:hover{color:#c7d2fe;background:rgba(255,255,255,.1)}
+html[data-theme="dark"] .acct-pop{border-color:rgba(255,255,255,.08);background:rgba(17,24,39,.88);box-shadow:0 24px 48px -16px rgba(0,0,0,.6)}
+html[data-theme="dark"] .acct-who{border-bottom-color:rgba(255,255,255,.08)}
+html[data-theme="dark"] .acct-who b{color:#f1f5f9}
+html[data-theme="dark"] .acct-who em{background:rgba(129,140,248,.15);color:#c7d2fe}
+html[data-theme="dark"] .acct-pop button{color:#cbd5e1}
+html[data-theme="dark"] .acct-pop button:hover{background:rgba(129,140,248,.14);color:#e0e7ff}
+html[data-theme="dark"] .acct-pop button.danger:hover{background:rgba(248,113,113,.12);color:#fca5a5}
+
+/* Theme change: the new theme opens in a circle from the switch (View Transitions API). */
+::view-transition-old(root),::view-transition-new(root){animation:none;mix-blend-mode:normal}
+::view-transition-old(root){z-index:1}
+::view-transition-new(root){z-index:2}
+/* Browsers without it: colours cross-fade instead of flipping at once. */
+html.theme-fading,html.theme-fading *,html.theme-fading *::before,html.theme-fading *::after{transition:background-color .4s ease,color .4s ease,border-color .4s ease,fill .4s ease,stroke .4s ease,box-shadow .4s ease!important}
+
+/* Drag files onto an area to attach them. */
+.file-drop{position:relative;transition:box-shadow .18s ease,background-color .18s ease}
+.file-drop.over{border-radius:14px;background-color:color-mix(in srgb,var(--pri,#4f46e5) 6%,transparent);box-shadow:0 0 0 2px var(--pri,#4f46e5),0 0 0 6px color-mix(in srgb,var(--pri,#4f46e5) 18%,transparent)}
+.file-drop.over::after{content:"Drop files to attach";position:absolute;inset:0;z-index:5;display:flex;align-items:center;justify-content:center;border-radius:inherit;background:color-mix(in srgb,var(--card,#fff) 82%,transparent);color:var(--pri,#4f46e5);font-size:14px;font-weight:800;pointer-events:none;animation:drop-in .15s ease}
+@keyframes drop-in{from{opacity:0}to{opacity:1}}
+.drop-list{list-style:none;margin:8px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:6px}
+.drop-list li{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:4px 6px 4px 10px;border:1px solid var(--line,#e2e8f0);border-radius:999px;background:var(--card-2,#f8fafc);font-size:12.5px;font-weight:600}
+.drop-list li span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:240px}
+.drop-list button{width:20px;height:20px;border:0;border-radius:50%;background:rgba(15,23,42,.08);color:inherit;cursor:pointer;line-height:1;font-size:14px}
+.drop-list button:hover{background:var(--bad,#dc2626);color:#fff}
+
+/* Board: drag a card to another column to change its status. */
+.mn-board-card.movable{cursor:grab}
+.mn-board-card.movable:active{cursor:grabbing}
+.mn-board-card.dragging{opacity:.4;transform:scale(.97) rotate(-1deg)}
+.mn-board-card.dropped{animation:card-land .45s cubic-bezier(.34,1.56,.64,1)}
+@keyframes card-land{0%{transform:scale(.9);box-shadow:0 0 0 3px var(--pri,#4f46e5)}60%{transform:scale(1.03)}100%{transform:none}}
+.mn-board-col{transition:background-color .18s ease,box-shadow .18s ease}
+.mn-board-col.can-drop{box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--pri,#4f46e5) 25%,transparent)}
+.mn-board-col.drop-over{background-color:color-mix(in srgb,var(--pri,#4f46e5) 8%,transparent);box-shadow:inset 0 0 0 2px var(--pri,#4f46e5)}
+.mn-board-drop{margin:2px 0 8px;padding:10px;border:2px dashed color-mix(in srgb,var(--pri,#4f46e5) 40%,transparent);border-radius:12px;color:var(--pri,#4f46e5);font-size:12px;font-weight:700;text-align:center}
+.mn-board-col.drop-over .mn-board-drop{background:color-mix(in srgb,var(--pri,#4f46e5) 10%,transparent)}
+
+@media(prefers-reduced-motion:reduce){.theme-btn svg,.acct-pop,.mn-board-card.dropped,.file-drop.over::after{transition:none;animation:none}}
+
+/* Page header: the bell, theme switch and account menu sit at the very top right; page buttons below them. */
+.main>.top{align-items:flex-start}
+.top>.top-actions{flex-direction:column;align-items:flex-end;justify-content:flex-start;gap:12px}
+.top>.top-actions>.acts{justify-content:flex-end}
+.top-tools .bell-btn{width:40px;height:40px;border:1px solid rgba(255,255,255,.9);border-radius:999px;background:linear-gradient(180deg,rgba(255,255,255,.88),rgba(255,255,255,.62));color:var(--ink-2,#334155);box-shadow:0 1px 2px rgba(15,23,42,.06),0 6px 16px -8px rgba(79,70,229,.35),inset 0 1px 0 #fff;-webkit-backdrop-filter:blur(14px) saturate(160%);backdrop-filter:blur(14px) saturate(160%)}
+.top-tools .bell-btn:hover{color:var(--pri,#4f46e5);background:rgba(255,255,255,.95)}
+.top-tools .bell-btn svg{width:18px;height:18px}
+.mobile-bar .top-tools .bell-btn{width:36px;height:36px}
+.side-tools .bell-panel{top:auto;bottom:calc(100% + 10px);left:0;right:auto;transform-origin:bottom left}
+html[data-theme="dark"] .top-tools .bell-btn{border-color:rgba(255,255,255,.1);background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,.03));color:#cbd5e1;box-shadow:0 1px 2px rgba(0,0,0,.3),inset 0 1px 0 rgba(255,255,255,.06)}
+html[data-theme="dark"] .top-tools .bell-btn:hover{color:#c7d2fe;background:rgba(255,255,255,.1)}
+@media(max-width:900px){.top>.top-actions{flex-direction:row;align-items:center}}
+
+/* Whole areas take dropped files: the chat, the Attachments page, a task, the ticket form. */
+.file-drop-area.over::after{z-index:60;font-size:16px;border:2px dashed var(--pri,#4f46e5);background:color-mix(in srgb,var(--card,#fff) 78%,transparent);-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px)}
+.file-drop-area.over{box-shadow:none}
+.chat-main.file-drop.over,.files-page.file-drop.over{border-radius:inherit}
+.modal.ticket-drop.drop-over{box-shadow:0 0 0 3px var(--pri,#4f46e5),0 24px 60px -20px rgba(15,23,42,.45)}
+.modal.ticket-drop.drop-over .ab.file-drop::after{content:"Drop files to attach";position:absolute;inset:0;z-index:5;display:flex;align-items:center;justify-content:center;border-radius:14px;border:2px dashed var(--pri,#4f46e5);background:color-mix(in srgb,var(--card,#fff) 85%,transparent);color:var(--pri,#4f46e5);font-weight:800;pointer-events:none}

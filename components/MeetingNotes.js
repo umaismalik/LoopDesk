@@ -144,6 +144,11 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   const [commentDrafts, setCommentDrafts] = useState({});
   // An upload in progress ({ taskId, name, pct }), the open picture / video, and view links already fetched.
   const [upload, setUpload] = useState(null);
+  const [fileDragTask, setFileDragTask] = useState("");
+  // Board drag and drop: the card being dragged, the column under it, and the card that just landed.
+  const [dragCard, setDragCard] = useState("");
+  const [dropStatus, setDropStatus] = useState("");
+  const [droppedCard, setDroppedCard] = useState("");
   const [viewer, setViewer] = useState(null);
   const fileLinksRef = useRef({});
   const [recordingUrls, setRecordingUrls] = useState([]);
@@ -393,7 +398,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     const result = await request({
       action: "quick-task", date: quickDate, title: quick.title.trim(), description: quick.description.trim(), priority: quick.priority,
       dueDate: quick.dueDate ? new Date(`${quick.dueDate}T23:59:00`).toISOString() : "",
-      ...(canManageContent ? { assigneeIds: quick.assigneeIds || [] } : {}),
+      assigneeIds: quick.assigneeIds || [],
       noteId: quick.noteId === CARD_CHOICE ? "" : quick.noteId,
     });
     setBusy(false);
@@ -428,7 +433,9 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   // A team member edits the tasks assigned to them at any time, without approval (Admins and
   // Collaborators are told about every change); tasks they added for themselves they can also remove.
   const assignedToMe = (task) => isTaskAssignee(task, me?.id);
-  const addedByMe = (task) => assignedToMe(task) && task.createdBy === me.id;
+  const addedByMe = (task) => !!me?.id && task.createdBy === me.id;
+  // A team member can edit a task they are on or that they added (also when it is for someone else).
+  const ownTask = (task) => assignedToMe(task) || addedByMe(task);
   const taggedMe = (task) => !!me?.id && (task?.mentions || []).includes(me.id);
   // The server's copy of the open note after a change: the open cards and task panels stay as they are.
   const applyNote = (note) => {
@@ -438,12 +445,12 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   };
   const saveOwnTasks = async () => {
     const before = JSON.parse(baselineRef.current || "{}").tasks || [];
-    const changed = (selected.tasks || []).filter((task) => assignedToMe(task) && JSON.stringify(task) !== JSON.stringify(before.find((item) => item.id === task.id)));
+    const changed = (selected.tasks || []).filter((task) => ownTask(task) && JSON.stringify(task) !== JSON.stringify(before.find((item) => item.id === task.id)));
     if (!changed.length) return;
     setBusy(true); setError(""); setNotice("");
     let result = null;
     for (const task of changed) {
-      result = await request({ action: "own-task-edit", noteId: selected.id, taskId: task.id, title: task.title, description: task.description, priority: task.priority, status: task.status, dueDate: task.dueDate });
+      result = await request({ action: "own-task-edit", noteId: selected.id, taskId: task.id, title: task.title, description: task.description, priority: task.priority, status: task.status, dueDate: task.dueDate, assigneeIds: taskAssigneeIds(task) });
       if (!result.ok) break;
     }
     setBusy(false);
@@ -455,12 +462,13 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     event.preventDefault();
     if (!selected || !taskTitle.trim()) return;
     setBusy(true); setError(""); setNotice("");
-    const result = await request({ action: "own-task-add", noteId: selected.id, title: taskTitle.trim(), description: taskDescription.trim(), priority: taskPriority, dueDate: taskDeadline ? new Date(taskDeadline).toISOString() : "" });
+    const result = await request({ action: "own-task-add", noteId: selected.id, title: taskTitle.trim(), description: taskDescription.trim(), priority: taskPriority, dueDate: taskDeadline ? new Date(taskDeadline).toISOString() : "", assigneeIds: taskAssignees.length ? taskAssignees : [me.id] });
     setBusy(false);
     if (!result.ok) { setError(result.error || "Could not add your task"); return; }
     applyNote(result.note);
-    setTaskTitle(""); setTaskDescription(""); setTaskDeadline(""); setTaskPriority("Medium"); setTab("tasks"); setAddOpen(false);
-    setNotice("Task added.");
+    const forOthers = taskAssignees.filter((id) => id !== me.id);
+    setTaskTitle(""); setTaskDescription(""); setTaskAssignees([]); setTaskDeadline(""); setTaskPriority("Medium"); setTab("tasks"); setAddOpen(false);
+    setNotice(forOthers.length ? `Task added for ${taskAssignees.map((id) => id === me.id ? "you" : memberOf(id)?.name || "a teammate").join(", ")}.` : "Task added.");
   };
   const removeOwnTask = async (task) => {
     if (!selected || !window.confirm(`Remove "${task.title}"?`)) return;
@@ -541,6 +549,15 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     xhr.onerror = () => resolve(`Uploading "${file.name}" was interrupted. Check your connection and try again.`);
     xhr.send(file);
   });
+  // Drag files from the computer onto a task's Files panel to attach them.
+  const fileDropProps = (task) => {
+    const hasFiles = (event) => Array.from(event.dataTransfer?.types || []).includes("Files");
+    return {
+      onDragOver: (event) => { if (!hasFiles(event)) return; event.preventDefault(); event.dataTransfer.dropEffect = "copy"; if (fileDragTask !== task.id) setFileDragTask(task.id); },
+      onDragLeave: (event) => { if (!event.currentTarget.contains(event.relatedTarget)) setFileDragTask(""); },
+      onDrop: (event) => { if (!hasFiles(event)) return; event.preventDefault(); setFileDragTask(""); setDrawerTab("files"); uploadTaskFiles(task, event.dataTransfer.files); },
+    };
+  };
   const uploadTaskFiles = async (task, fileList) => {
     const files = [...(fileList || [])];
     if (!selected || !files.length) return;
@@ -666,11 +683,23 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   };
   const updateTaskStatus = async (task, status) => {
     if (!selected) return;
+    const before = selected;
+    // The card moves at once; it goes back if the server refuses.
+    setSelected((current) => current && current.id === before.id ? { ...current, tasks: (current.tasks || []).map((item) => item.id === task.id ? { ...item, status } : item) } : current);
     setBusy(true); setError("");
-    const result = await request({ action: "task-status", noteId: selected.id, taskId: task.id, status });
+    const result = await request({ action: "task-status", noteId: before.id, taskId: task.id, status });
     setBusy(false);
-    if (!result.ok) { setError(result.error || "Could not update task status"); return; }
-    openNote(result.note);
+    if (!result.ok) { setSelected((current) => current && current.id === before.id ? { ...current, tasks: (current.tasks || []).map((item) => item.id === task.id ? { ...item, status: task.status || "Open" } : item) } : current); setError(result.error || "Could not update task status"); return; }
+    // Keep the tab, view, filters and open panel as they are.
+    // Only this task takes the server's copy, so other unsaved edits stay; the saved baseline follows it.
+    const savedTask = (result.note.tasks || []).find((saved) => saved.id === task.id);
+    if (savedTask) {
+      try {
+        const base = JSON.parse(baselineRef.current || "null");
+        if (base && base.id === result.note.id) baselineRef.current = JSON.stringify({ ...base, tasks: (base.tasks || []).map((item) => item.id === task.id ? savedTask : item) });
+      } catch {}
+      setSelected((current) => current && current.id === result.note.id ? { ...current, tasks: (current.tasks || []).map((item) => item.id === task.id ? savedTask : item) } : current);
+    }
     setNotes((items) => items.map((item) => item.id === result.note.id ? result.note : item));
   };
   const exportReport = async () => {
@@ -772,8 +801,8 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     return [...groups.values()];
   })() : [];
   const canEditMember = (memberId) => !!canManageContent || (editAccess && memberId === me?.id);
-  const canEditTask = (task) => !!canManageContent || assignedToMe(task);
-  const hasOwnEditable = !!selected?.tasks?.some(assignedToMe);
+  const canEditTask = (task) => !!canManageContent || ownTask(task);
+  const hasOwnEditable = !!selected?.tasks?.some(ownTask);
   // Active team members to assign, plus anyone already on the task who has since left (so they can be removed).
   const assignableMembers = (current = []) => members.filter((member) => (member.role !== "Client" && member.status === "active") || current.includes(member.id));
   const teammates = members.filter((member) => member.role !== "Client" && member.status === "active" && member.id !== me?.id);
@@ -873,13 +902,14 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   };
   const fullDue = (value) => value && Number.isFinite(new Date(value).getTime()) ? new Date(value).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "No deadline";
   // The status a click on a row's circle moves to, and whether this person may change it there.
-  const changeRowStatus = (task) => {
-    const next = { Open: "In Progress", "In Progress": "Completed", Completed: "Open" }[task.status || "Open"];
-    if (task.carriedCard) { if (assignedToMe(task)) updateCarriedStatus(task, next); return; }
-    if (canManageContent || (editAccess && !assignedToMe(task))) setSelected({ ...selected, tasks: selected.tasks.map((item) => item.id === task.id ? { ...item, status: next } : item) });
+  const setStatusTo = (task, next) => {
+    if (!next || (task.status || "Open") === next) return;
+    if (task.carriedCard) { if (ownTask(task)) updateCarriedStatus(task, next); return; }
+    if (canManageContent || (editAccess && !ownTask(task))) setSelected((current) => ({ ...current, tasks: current.tasks.map((item) => item.id === task.id ? { ...item, status: next, completedAt: next === "Completed" ? item.completedAt || new Date().toISOString() : "" } : item) }));
     else updateTaskStatus(task, next);
   };
-  const canChangeRowStatus = (task) => task.carriedCard ? assignedToMe(task) : canEditTask(task) || assignedToMe(task);
+  const changeRowStatus = (task) => setStatusTo(task, { Open: "In Progress", "In Progress": "Completed", Completed: "Open" }[task.status || "Open"]);
+  const canChangeRowStatus = (task) => task.carriedCard ? ownTask(task) : canEditTask(task);
   const renderTaskRow = (task) => {
     const key = rowKey(task), status = task.status || "Open", late = isOverdue(task), changeable = canChangeRowStatus(task);
     const icon = <StatusIcon status={status} />;
@@ -913,7 +943,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   })();
   // "+ Add a task for …" under a member's tasks opens the add form with that member chosen.
   const addTaskFor = (memberId) => {
-    if (canManageContent) setTaskAssignees([memberId]);
+    setTaskAssignees([memberId]);
     setAddOpen(true);
     setTimeout(() => { taskFormRef.current?.scrollIntoView({ block: "center", behavior: "smooth" }); taskFormRef.current?.querySelector("input")?.focus(); }, 60);
   };
@@ -939,19 +969,19 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
                   <span className={"pill " + (task.priority || "Medium")}>{task.priority || "Medium"}</span>
                 </div>
                 <div className="mn-task-meta">
-                  {assignedToMe(task)
+                  {ownTask(task)
                     ? <select className={"mn-status st " + String(task.status || "Open").replace(" ", "")} aria-label="Task status" disabled={busy} value={task.status} onChange={(event) => updateCarriedStatus(task, event.target.value)}><option>Open</option><option>In Progress</option><option>Completed</option></select>
                     : <span className={"pill st " + String(task.status || "Open").replace(" ", "")}>{task.status}</span>}
                   <span className={"mn-due" + (isOverdue(task) ? " bad" : "")}>⏰ {isOverdue(task) ? "Overdue · " : ""}{dueLabel(task.dueDate)}</span>
                   {taskAssigneeIds(task).map((id) => memberOf(id) && <span key={id} className="mn-assignee"><i style={{ "--av": avatarColor(id) }}>{initials(memberOf(id).name)}</i>{memberOf(id).name}</span>)}
                 </div>
-                {drawerTabsBar(task, { comments: canManageContent || assignedToMe(task) || taggedMe(task) })}
+                {drawerTabsBar(task, { comments: canManageContent || ownTask(task) || taggedMe(task) })}
                 {drawerTab === "details" && task.description && <p className="mn-carried-desc"><MentionText text={task.description} people={members} /></p>}
                 {drawerTab === "details" && <div className="mn-carried-from">
                   <span>{task.origin.waiting ? <>Added outside meetings · week of <b>{weekTitle(task.origin.date)}</b></> : <>{task.outsideMeeting ? "Added outside meeting, in" : "Assigned in"} <b>{task.origin.title}</b> · {dateLabel(task.origin.date)}</>}{task.status !== "Completed" ? ` · pending ${task.pendingDays} day${task.pendingDays === 1 ? "" : "s"}` : ""}{task.attachments?.length ? ` · ${task.attachments.length} file${task.attachments.length === 1 ? "" : "s"}` : ""}</span>
                   <button type="button" className="ic" onClick={() => openOriginal(task)}>Open in its meeting</button>
                 </div>}
-                {drawerTab === "comments" && (canManageContent || assignedToMe(task) || taggedMe(task)) && <div className="mn-comments">
+                {drawerTab === "comments" && (canManageContent || ownTask(task) || taggedMe(task)) && <div className="mn-comments">
                   {(task.comments || []).map((comment) => <p key={comment.id}><b>{comment.by}</b><small>{dateLabel(comment.createdAt.slice(0, 10))}</small><br /><MentionText text={comment.text} people={members} /></p>)}
                   <div><MentionField className="mn-comment-field" people={mentionPeople} maxLength="2000" placeholder="Write a comment… Type @ to mention someone" value={commentDrafts[draftKey] || ""} onChange={(event) => setCommentDrafts((drafts) => ({ ...drafts, [draftKey]: event.target.value }))} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addCarriedComment(task); } }} /><button type="button" className="btn alt" disabled={busy || !(commentDrafts[draftKey] || "").trim()} onClick={() => addCarriedComment(task)}>Comment</button></div>
                 </div>}
@@ -960,16 +990,14 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
               const editable = canEditTask(task);
               const panel = drawerTab;
               const updateTask = (changes) => setSelected({ ...selected, tasks: selected.tasks.map((item) => item.id === task.id ? { ...item, ...changes } : item) });
-              return <article id={"mn-task-" + task.id} className={"mn-task st-" + String(task.status || "Open").replace(" ", "") + (isOverdue(task) ? " overdue" : "") + (highlightTask === task.id ? " highlight" : "")} key={task.id}>
+              return <article id={"mn-task-" + task.id} className={"mn-task file-drop file-drop-area st-" + String(task.status || "Open").replace(" ", "") + (isOverdue(task) ? " overdue" : "") + (highlightTask === task.id ? " highlight" : "") + (fileDragTask === task.id ? " over" : "")} key={task.id} {...(editable && !busy ? fileDropProps(task) : {})}>
               <div className="mn-task-top">
                 {editable ? <TitleField className="mn-task-title" aria-label="Task title" maxLength="300" value={task.title} onChange={(event) => updateTask({ title: event.target.value })} /> : <p className="mn-task-title">{task.title}</p>}
                 <span className={"pill " + (task.priority || "Medium")}>{task.priority || "Medium"}</span>
               </div>
               <div className="mn-task-meta">
-                {canEditTask(task) || assignedToMe(task)
-                  ? <select className={"mn-status st " + String(task.status || "Open").replace(" ", "")} aria-label="Task status" disabled={busy} value={task.status} onChange={(event) => canManageContent || (editAccess && !assignedToMe(task))
-                    ? setSelected({ ...selected, tasks: selected.tasks.map((item) => item.id === task.id ? { ...item, status: event.target.value } : item) })
-                    : updateTaskStatus(task, event.target.value)}><option>Open</option><option>In Progress</option><option>Completed</option></select>
+                {canEditTask(task)
+                  ? <select className={"mn-status st " + String(task.status || "Open").replace(" ", "")} aria-label="Task status" disabled={busy} value={task.status} onChange={(event) => setStatusTo(task, event.target.value)}><option>Open</option><option>In Progress</option><option>Completed</option></select>
                   : <span className={"pill st " + String(task.status || "Open").replace(" ", "")}>{task.status}</span>}
                 <span className={"mn-due" + (isOverdue(task) ? " bad" : "")}>⏰ {isOverdue(task) ? "Overdue · " : ""}{dueLabel(task.dueDate)}</span>
                 {task.outsideMeeting && (() => {
@@ -990,12 +1018,12 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
                 {taskAssigneeIds(task).map((id) => memberOf(id) && <span key={id} className="mn-assignee"><i style={{ "--av": avatarColor(id) }}>{initials(memberOf(id).name)}</i>{memberOf(id).name}</span>)}
                 {!!task.mentions?.length && <span className="mn-mentions" title="Tagged on this task">@ {task.mentions.map((id) => id === me?.id ? "you" : memberOf(id)?.name || "former member").join(", ")}</span>}
               </div>
-              {drawerTabsBar(task, { files: editable || !!task.attachments?.length, comments: canManageContent || assignedToMe(task) || taggedMe(task), tag: editable && !!teammates.length })}
+              {drawerTabsBar(task, { files: editable || !!task.attachments?.length, comments: canManageContent || ownTask(task) || taggedMe(task), tag: editable && !!teammates.length })}
               {panel === "details" && editable && <div className="mn-task-panel">
                 <b><Icon d={EDIT} size={14} />Edit details</b>
                 <div className="mn-task-edit">
                   <label>Priority<select value={task.priority || "Medium"} onChange={(event) => updateTask({ priority: event.target.value })}><option>High</option><option>Medium</option><option>Low</option></select></label>
-                  {canManageContent && <label>Assignees<MemberPicker label="Assignees" value={taskAssigneeIds(task)} members={assignableMembers(taskAssigneeIds(task))} onChange={(ids) => updateTask(withAssignees({}, ids))} /></label>}
+                  {editable && <label>Assignees<MemberPicker label="Assignees" value={taskAssigneeIds(task)} members={assignableMembers(taskAssigneeIds(task))} onChange={(ids) => { if (canManageContent || ids.length) updateTask(withAssignees({}, ids)); }} /></label>}
                   <label>Deadline<input type="datetime-local" value={localDateTime(task.dueDate)} onChange={(event) => updateTask({ dueDate: event.target.value ? new Date(event.target.value).toISOString() : "" })} /></label>
                   {canManageContent && <button type="button" className="ic dl" onClick={() => setSelected({ ...selected, tasks: selected.tasks.filter((item) => item.id !== task.id) })}>Remove task</button>}
                   {!canManageContent && addedByMe(task) && <button type="button" className="ic dl" disabled={busy} onClick={() => removeOwnTask(task)}>Remove task</button>}
@@ -1016,7 +1044,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
                 </li>)}</ul>}
                 {!task.attachments?.length && <p className="mn-files-empty">No files yet.</p>}
                 {upload?.taskId === task.id && <div className="mn-upload" role="status"><span>Uploading {upload.name}… {upload.pct}%</span><i><b style={{ width: `${upload.pct}%` }} /></i></div>}
-                {editable && <label className="mn-attach"><input type="file" multiple accept={TASK_FILE_ACCEPT} disabled={busy} onChange={(event) => { uploadTaskFiles(task, event.target.files); event.target.value = ""; }} /><span>{upload ? "Uploading…" : "Attach files"}</span><small>Images, videos and documents, up to 400 MB each</small></label>}
+                {editable && <label className="mn-attach"><input type="file" multiple accept={TASK_FILE_ACCEPT} disabled={busy} onChange={(event) => { uploadTaskFiles(task, event.target.files); event.target.value = ""; }} /><span>{upload ? "Uploading…" : "Attach files"}</span><small>Click, or drag files anywhere on this task · images, videos, documents and ZIP, up to 400 MB each</small></label>}
               </div>}
               {panel === "tag" && editable && <div className="mn-task-panel">
                 <b><Icon d={TAG} size={14} />Tag a teammate</b>
@@ -1028,7 +1056,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
                 <textarea rows="2" maxLength="1000" placeholder="Message (optional), e.g. Please review, I finished the design" value={tagDrafts[task.id]?.message || ""} onChange={(event) => setTagDrafts((drafts) => ({ ...drafts, [task.id]: { ...(drafts[task.id] || {}), message: event.target.value } }))} aria-label="Message for the tagged teammates" />
                 <button type="button" className="btn" disabled={busy || !(tagDrafts[task.id]?.ids || []).length} onClick={() => tagTeammates(task)}>{busy ? "Tagging…" : "Tag and notify"}</button>
               </div>}
-              {panel === "comments" && (canManageContent || assignedToMe(task) || taggedMe(task)) && <div className="mn-comments">
+              {panel === "comments" && (canManageContent || ownTask(task) || taggedMe(task)) && <div className="mn-comments">
                 {!task.comments?.length && <p className="mn-files-empty">No comments yet.</p>}
                 {(task.comments || []).map((comment) => <p key={comment.id}><b>{comment.by}</b><small>{dateLabel(comment.createdAt.slice(0, 10))}</small><br /><MentionText text={comment.text} people={members} /></p>)}
                 <div><MentionField className="mn-comment-field" people={mentionPeople} maxLength="2000" placeholder="Write a comment… Type @ to mention someone" value={commentDrafts[task.id] || ""} onChange={(event) => setCommentDrafts((drafts) => ({ ...drafts, [task.id]: event.target.value }))} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addComment(task); } }} /><button type="button" className="btn alt" disabled={busy || !(commentDrafts[task.id] || "").trim()} onClick={() => addComment(task)}>Comment</button></div>
@@ -1086,7 +1114,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
       <form className="modal project-modal mn-quick" onClick={(event) => event.stopPropagation()} onSubmit={addQuickTask} aria-label="New task">
         <h2>New task <small className="mn-quick-week">{period === "week" ? weekTitle(weekStart) : monthTitle(month)}</small></h2>
         <label>Task<TitleField autoFocus required maxLength="300" value={quick.title} onChange={(event) => setQuick({ ...quick, title: event.target.value })} placeholder="What needs to be done?" /></label>
-        {canManageContent && <label>For<MemberPicker label="For" emptyLabel="Nobody yet" value={quick.assigneeIds || []} members={activeTeam.map((member) => member.id === me?.id ? { ...member, name: `${member.name} (me)` } : member)} onChange={(ids) => setQuick({ ...quick, assigneeIds: ids })} /></label>}
+        {<label>For<MemberPicker label="For" emptyLabel={canManageContent ? "Nobody yet" : "Me"} value={quick.assigneeIds || []} members={activeTeam.map((member) => member.id === me?.id ? { ...member, name: `${member.name} (me)` } : member)} onChange={(ids) => setQuick({ ...quick, assigneeIds: ids })} /></label>}
 <label>Meeting<select required value={quick.noteId} onChange={(event) => setQuick({ ...quick, noteId: event.target.value })}>
           {meetingNotes.map((note) => <option key={note.id} value={note.id}>{new Date(`${note.date}T12:00:00`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })} · {note.title}</option>)}
           <option value={CARD_CHOICE}>No meeting · Weekly tasks card</option>
@@ -1229,12 +1257,12 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
           </nav>}
         </header>
 
-        {tab === "tasks" && !addOpen && <button type="button" className="btn mn-add-open" onClick={() => setAddOpen(true)}>+ Add task</button>}
+        {tab === "tasks" && !addOpen && <button type="button" className="btn mn-add-open" onClick={() => { setTaskAssignees(canManageContent ? [] : [me.id]); setAddOpen(true); }}>+ Add task</button>}
         {tab === "tasks" && addOpen && <form className={"mn-add-task mn-add-form" + (canManageContent ? "" : " own")} ref={taskFormRef} onSubmit={canManageContent ? addTask : addOwnTask} aria-label="Add a task">
           <div className="mn-add-head"><b>New task</b><button type="button" className="mn-add-close" onClick={() => setAddOpen(false)} aria-label="Close">×</button></div>
           <label className="mn-add-full">Title<TitleField autoFocus required maxLength="300" placeholder={canManageContent ? "What needs to be done?" : "What will you work on?"} value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} /></label>
           <label className="mn-add-full">Description <small>(optional)</small><MentionField as="textarea" people={mentionPeople} rows="3" maxLength="2000" placeholder="Details, links… Type @ to mention someone" value={taskDescription} onChange={(event) => setTaskDescription(event.target.value)} /></label>
-          {canManageContent && <label>Assign to<MemberPicker label="Assign to" value={taskAssignees} members={assignableMembers(taskAssignees)} onChange={setTaskAssignees} /></label>}
+          <label>Assign to<MemberPicker label="Assign to" value={taskAssignees} members={assignableMembers(taskAssignees)} onChange={setTaskAssignees} /></label>
           <label>Priority<select value={taskPriority} onChange={(event) => setTaskPriority(event.target.value)}><option>High</option><option>Medium</option><option>Low</option></select></label>
           <label>Deadline <small>(optional)</small><input type="datetime-local" value={taskDeadline} onChange={(event) => setTaskDeadline(event.target.value)} /></label>
           <div className="mn-add-actions"><button type="button" className="btn alt" disabled={busy} onClick={() => setAddOpen(false)}>Cancel</button><button className="btn" disabled={busy || !taskTitle.trim()}>{busy ? "Saving…" : "Add task"}</button></div>
@@ -1422,14 +1450,23 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
               <small>{group.summary}</small>
             </header>
             {group.shown.map((task) => renderTaskRow(task))}
-            {group.id !== "unassigned" && memberOf(group.id) && (canManageContent || group.id === me?.id) && !isTaskList && <button type="button" className="mn-tt-addfor" onClick={() => addTaskFor(group.id)}>+ Add a task for {group.id === me?.id ? "yourself" : group.name.split(" ")[0]}</button>}
+            {group.id !== "unassigned" && memberOf(group.id) && !isTaskList && <button type="button" className="mn-tt-addfor" onClick={() => addTaskFor(group.id)}>+ Add a task for {group.id === me?.id ? "yourself" : group.name.split(" ")[0]}</button>}
           </section>)}
           {taskView === "board" && !!shownCount && <div className="mn-board">
             {TASK_STATUSES.map((status) => {
               const cards = boardCards.filter((task) => (task.status || "Open") === status);
-              return <section className={"mn-board-col st-" + status.replace(" ", "")} key={status}>
+              const dragged = dragCard && boardCards.find((task) => rowKey(task) === dragCard);
+              const canDropHere = !!dragged && (dragged.status || "Open") !== status;
+              return <section className={"mn-board-col st-" + status.replace(" ", "") + (canDropHere ? " can-drop" : "") + (canDropHere && dropStatus === status ? " drop-over" : "")} key={status}
+                onDragOver={(event) => { if (!canDropHere) return; event.preventDefault(); event.dataTransfer.dropEffect = "move"; if (dropStatus !== status) setDropStatus(status); }}
+                onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget) && dropStatus === status) setDropStatus(""); }}
+                onDrop={(event) => { event.preventDefault(); setDropStatus(""); setDragCard(""); if (canDropHere) { setStatusTo(dragged, status); setDroppedCard(dragCard); setTimeout(() => setDroppedCard(""), 600); } }}>
                 <header><i aria-hidden="true" /><b>{status}</b><small>{cards.length}</small></header>
-                {cards.map((task) => <button type="button" key={rowKey(task)} className={"mn-board-card" + (drawerKey === rowKey(task) ? " on" : "")} onClick={() => setDrawerKey(rowKey(task))}>
+                {canDropHere && <div className="mn-board-drop" aria-hidden="true">Drop here to mark {status}</div>}
+                {cards.map((task) => <button type="button" key={rowKey(task)} className={"mn-board-card" + (drawerKey === rowKey(task) ? " on" : "") + (canChangeRowStatus(task) ? " movable" : "") + (dragCard === rowKey(task) ? " dragging" : "") + (droppedCard === rowKey(task) ? " dropped" : "")} onClick={() => setDrawerKey(rowKey(task))}
+                  draggable={canChangeRowStatus(task)} title={canChangeRowStatus(task) ? "Drag to another column to change the status" : undefined}
+                  onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", task.title); setDragCard(rowKey(task)); }}
+                  onDragEnd={() => { setDragCard(""); setDropStatus(""); }}>
                   <b>{task.title}</b>
                   {task.carriedCard && task.status !== "Completed" && <small className="mn-tt-earlier">↺ {earlierLabel(task)}</small>}
                   <span className="mn-board-meta">

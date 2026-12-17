@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import useFileDrop from "./useFileDrop";
 import { TASK_FILE_ACCEPT, taskFileError, taskFileKind } from "../lib/limits";
 
 // Team communication for a project: public and private channels plus direct messages, shown as
@@ -126,6 +127,8 @@ export default function TeamChat({ projectId, keyValue, me, members, projectName
   const [newBelow, setNewBelow] = useState(0);
   const [atBottom, setAtBottom] = useState(true);
   const [savedOpen, setSavedOpen] = useState(false);
+  // Files dragged onto the message box are attached like picked files.
+  const chatDrop = useFileDrop((files) => attachFiles(files));
   const savedKey = `rw-chat-saved:${projectId}:${me.id}`;
   const [saved, setSaved] = useState(() => { try { return JSON.parse(localStorage.getItem(savedKey) || "[]"); } catch { return []; } });
   const [notify, setNotify] = useState(() => typeof Notification !== "undefined" && Notification.permission === "granted" && (() => { try { return localStorage.getItem("rw-chat-notify") !== "off"; } catch { return true; } })());
@@ -594,7 +597,7 @@ export default function TeamChat({ projectId, keyValue, me, members, projectName
       </div>
     </aside>
 
-    <div className="chat-main">
+    <div className={"chat-main file-drop file-drop-area" + (chatDrop.dragging && active && canPost ? " over" : "")} {...(active && canPost ? chatDrop.bind : {})}>
       {active ? <>
         <header className="chat-head">
           <button type="button" className="chat-back" aria-label="Back to conversations" onClick={() => setMobilePane("list")}>‹</button>
@@ -713,7 +716,7 @@ export default function TeamChat({ projectId, keyValue, me, members, projectName
               <button type="button" title="Bold" onClick={() => wrapSelection("**")}><b>B</b></button>
               <button type="button" title="Code" onClick={() => wrapSelection("`")}><code>{"</>"}</code></button>
               <button type="button" title="Mention someone" onClick={() => { setDraft((d) => d + (d && !d.endsWith(" ") ? " @" : "@")); composerRef.current?.focus(); }}>@</button>
-              <button type="button" title="Attach files (pictures, videos, documents up to 400 MB)" aria-label="Attach files" onClick={() => fileInputRef.current?.click()}><Svg d={CLIP} size={15} /></button>
+              <button type="button" title="Attach files (pictures, videos, documents and ZIP up to 400 MB) — or drag them anywhere on the chat" aria-label="Attach files" onClick={() => fileInputRef.current?.click()}><Svg d={CLIP} size={15} /></button>
               <input ref={fileInputRef} type="file" multiple hidden accept={TASK_FILE_ACCEPT} onChange={(event) => { attachFiles(event.target.files); event.target.value = ""; }} />
             </div>
             {!!uploads.length && <div className="chat-uploads">{uploads.map((item) => <div key={item.key} className={"chat-upload" + (item.error ? " bad" : item.fileId ? " done" : "")}>

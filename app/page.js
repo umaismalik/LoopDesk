@@ -1,7 +1,8 @@
 "use client";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import PasswordInput, { EyeIcon } from "../components/PasswordInput";
-import { createPortal } from "react-dom";
+import useFileDrop from "../components/useFileDrop";
+import { createPortal, flushSync } from "react-dom";
 import dynamic from "next/dynamic";
 import { generateEnglishKeyPoints, generateMeetingParticipantCards } from "../lib/local-transcription";
 import { cloudTranscriptionStatus } from "../lib/cloud-transcription";
@@ -283,20 +284,70 @@ const NAV_ICON_PATHS = {
 const NavIcon = ({ name }) => <span className="nav-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d={NAV_ICON_PATHS[name] || NAV_ICON_PATHS.all} /></svg></span>;
 // Menu items are grouped under small headings in the sidebar.
 const NAV_GROUP = { all: "Work", issue: "Work", feature: "Work", files: "Work", portal: "Work", team: "Team", chat: "Team", meetings: "Team", "meeting-notes": "Team", activity: "Admin", platform: "Admin" };
+// Light / dark switch, icon only. Where the browser can, the new theme spreads out from the button in a
+// circle (View Transitions API); elsewhere colours cross-fade. People who ask for less motion get none.
 function ThemeToggle() {
   const [theme, setTheme] = useState("light");
   useEffect(() => { setTheme(document.documentElement.dataset.theme === "dark" ? "dark" : "light"); }, []);
   const dark = theme === "dark";
-  const toggle = () => {
+  const toggle = (event) => {
     const next = dark ? "light" : "dark";
-    document.documentElement.dataset.theme = next;
-    try { localStorage.setItem("rw-theme", next); } catch {}
-    setTheme(next);
+    const root = document.documentElement;
+    const apply = () => {
+      root.dataset.theme = next;
+      try { localStorage.setItem("rw-theme", next); } catch {}
+      flushSync(() => setTheme(next));
+    };
+    const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (still) return apply();
+    if (!document.startViewTransition) {
+      root.classList.add("theme-fading");
+      apply();
+      setTimeout(() => root.classList.remove("theme-fading"), 450);
+      return;
+    }
+    const box = event.currentTarget.getBoundingClientRect();
+    const x = box.left + box.width / 2, y = box.top + box.height / 2;
+    const radius = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+    root.classList.add("theme-switching");
+    const transition = document.startViewTransition(apply);
+    transition.ready.then(() => root.animate(
+      { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
+      { duration: 620, easing: "cubic-bezier(.65,0,.35,1)", pseudoElement: "::view-transition-new(root)" },
+    )).catch(() => {});
+    transition.finished.finally(() => root.classList.remove("theme-switching"));
   };
-  return <button type="button" className="theme-toggle" onClick={toggle} aria-pressed={dark} aria-label="Dark theme">
-    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{dark ? <path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z" /> : <><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></>}</svg>
-    <span>Dark mode</span><i>{dark ? "On" : "Off"}</i>
+  const label = dark ? "Switch to light mode" : "Switch to dark mode";
+  return <button type="button" className={"theme-btn" + (dark ? " is-dark" : "")} onClick={toggle} aria-pressed={dark} aria-label={label} title={label}>
+    <svg className="theme-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></svg>
+    <svg className="theme-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z" /></svg>
   </button>;
+}
+// One round button with the person's initials; it opens My account and Sign out.
+function AccountMenu({ me, onAccount, onSignOut, active }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (event) => { if (!ref.current?.contains(event.target)) setOpen(false); };
+    const esc = (event) => { if (event.key === "Escape") setOpen(false); };
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("pointerdown", away); document.removeEventListener("keydown", esc); };
+  }, [open]);
+  const name = me?.name || "Account";
+  const letters = name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase() || "?";
+  return <div className={"acct-menu" + (open ? " open" : "")} ref={ref}>
+    <button type="button" className={"acct-btn" + (active ? " on" : "")} aria-haspopup="menu" aria-expanded={open} aria-label="Account menu" title={name} onClick={() => setOpen((value) => !value)}>
+      <span className="acct-av">{letters}</span>
+      <svg className="acct-chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
+    </button>
+    {open && <div className="acct-pop" role="menu">
+      <div className="acct-who"><span className="acct-av lg">{letters}</span><div><b>{name}</b>{me?.email && <small>{me.email}</small>}{me?.role && <em>{me.role}</em>}</div></div>
+      <button type="button" role="menuitem" onClick={() => { setOpen(false); onAccount(); }}><NavIcon name="account" /><span>My account</span></button>
+      <button type="button" role="menuitem" className="danger" onClick={() => { setOpen(false); onSignOut(); }}><NavIcon name="signout" /><span>Sign out</span></button>
+    </div>}
+  </div>;
 }
 function PushToggle({ push }) {
   const [test, setTest] = useState({ busy: false, text: "", ok: true });
@@ -450,10 +501,17 @@ export default function Page() {
   const [invPassword, setInvPassword] = useState("");
   const [view, setView] = useState("all");
   const [navOpen, setNavOpen] = useState(false);
-  const [dragOver, setDragOver] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [q, setQ] = useState(""), [fs, setFs] = useState(""), [fp, setFp] = useState(""), [fm, setFm] = useState("");
   const [modal, setModal] = useState(null);
+  // Files dropped anywhere on the Attachments page are uploaded one after another.
+  const filesDrop = useFileDrop(async (dropped) => { for (const f of dropped) await uploadOne(f); }, uploading);
+  // Files dropped on the ticket form are checked and added to the files picked so far.
+  const ticketDrop = useFileDrop((dropped) => {
+    const problems = dropped.map(attachmentError).filter(Boolean);
+    if (problems.length) return alert(problems.join("\n"));
+    setModal((current) => current ? { ...current, _files: [...(current._files || []), ...dropped] } : current);
+  });
   const [detail, setDetail] = useState(null);
   const [customerReply, setCustomerReply] = useState("");
   const [customerReplyBusy, setCustomerReplyBusy] = useState(false);
@@ -1058,10 +1116,10 @@ export default function Page() {
       await load(key); await loadFilePage(fileOffset);
     } finally { setUploading(false); }
   };
-  const uploadFile = (e) => {
-    const f = e.target.files[0];
+  const uploadFile = async (e) => {
+    const picked = [...(e.target.files || [])];
     e.target.value = "";
-    if (f) uploadOne(f);
+    for (const f of picked) await uploadOne(f);
   };
   const saveAcct = async (e, pw) => {
     e.preventDefault(); setAmsg("");
@@ -1732,6 +1790,10 @@ export default function Page() {
   );
 
   const nav = client ? [["portal", "My Tickets"], ...(canUseMeetings ? [["meetings", "Meetings"]] : [])] : [["all", "Dashboard"], ["issue", "Issues"], ["feature", "Features"], ["files", "Attachments"], ["team", "Team"], ["chat", "Team Chat"], ...(canUseMeetings ? [["meetings", "Meetings"], ["meeting-notes", "Team Tasks"]] : []), ...(admin ? [["activity", "Activity"]] : []), ...(isPlatformAdmin ? [["platform", "Super Admin"]] : [])];
+  // Theme switch and account menu: top right of the page header, in the phone bar, and (in Team Chat,
+  // which has no page header) at the foot of the sidebar.
+  const signOut = async () => { await stopPush(); await api("logout", {}, key); clearSession(); location.reload(); };
+  const topTools = <>{!client && <NotificationBell requests={meetingEditRequests.filter((item) => item.projectId === projectId)} isAdmin={!!admin} meId={me.id} notice={dashboardNotice} onReview={reviewMeetingEditRequest} push={{ available: !!pushKey, status: pushStatus, busy: pushBusy, onEnable: turnOnPush, onTest: () => api("push-test", {}, key, projectId) }} />}<ThemeToggle /><AccountMenu me={me} active={view === "account"} onAccount={() => { setAmsg(""); setView("account"); setNavOpen(false); }} onSignOut={signOut} /></>;
   const firstOfMonth = new Date(meetingMonth.getFullYear(), meetingMonth.getMonth(), 1);
   const calendarStart = new Date(firstOfMonth); calendarStart.setDate(firstOfMonth.getDate() - ((firstOfMonth.getDay() + 6) % 7));
   const calendarDates = Array.from({ length: 42 }, (_, i) => { const date = new Date(calendarStart); date.setDate(calendarStart.getDate() + i); return date; });
@@ -1779,11 +1841,7 @@ export default function Page() {
           }
           setView(k);
         }}><NavIcon name={k} /><span className="nav-label">{l}</span>{k === "platform" ? null : k === "chat" ? chatUnread > 0 && <em className="nav-unread">{chatUnread > 9 ? "9+" : chatUnread}</em> : k !== "meeting-notes" && <em>{k === "files" ? fileTotal : k === "activity" ? auditTotal : k === "team" ? members.length : k === "meetings" ? meetingTotal : k === "all" ? (ticketTypeTotals ? ticketTotal : tickets.length) : ticketTypeTotals && (k === "issue" || k === "feature") ? ticketTypeTotals[k] : tickets.filter((t) => k === "portal" || t.type === k).length}</em>}</button></Fragment>))}
-        <div className="side-foot">
-          <ThemeToggle />
-          <button className={"nav ghost " + (view === "account" ? "on" : "")} onClick={() => { setAmsg(""); setView("account"); }}><NavIcon name="account" /><span className="nav-label">My account</span></button>
-          <button className="nav ghost" onClick={async () => { await stopPush(); await api("logout", {}, key); clearSession(); location.reload(); }}><NavIcon name="signout" /><span className="nav-label">Sign out</span></button>
-        </div>
+        {view === "chat" && <div className="side-foot side-tools">{topTools}</div>}
       </aside>
       <main className={"main" + (view === "chat" ? " chat-mode" : "")}>
         <div className="mobile-bar">
@@ -1792,16 +1850,16 @@ export default function Page() {
           </button>
           <span className="brand-mark"><img src="/loopdesk-mark.svg" alt="" /></span><b>LoopDesk</b>
           <span className="mobile-view">{activeProject?.name}</span>
+          <div className="top-tools mobile-tools">{topTools}</div>
         </div>
         {view !== "chat" && <header className="top">
-          <div><h1>{{ all: "Support Dashboard", issue: "Issues Log", feature: "Features Log", team: "Team & Roles", meetings: "Meeting Calendar", "meeting-notes": "Team Tasks", activity: "Activity Log", files: "Attachments", account: "My Account", portal: "My Tickets", chat: "Team Chat", platform: "Super Admin" }[view]}</h1><p><b>{activeOrganization?.name}</b> · <b>{activeProject?.name}</b> · Signed in as <b>{me.name}</b> <span className={"pill " + roleClass(me.role)}>{me.role}</span>{isPlatformAdmin && <span className="pill rSuperAdmin">Super Admin</span>}</p></div>
+          <div><h1>{{ all: "Support Dashboard", issue: "Issues Log", feature: "Features Log", team: "Team & Roles", meetings: "Meeting Calendar", "meeting-notes": "Team Tasks", activity: "Activity Log", files: "Attachments", account: "My Account", portal: "My Tickets", chat: "Team Chat", platform: "Super Admin" }[view]}</h1><p><b>{activeOrganization?.name}</b> · <b>{activeProject?.name}</b></p></div>
           <div className="top-actions">
+            <div className="top-tools desk-tools">{topTools}</div>
             {["issue", "feature", "portal"].includes(view) && <div className="acts">
               {view !== "issue" && <button className={"btn" + (view === "portal" ? " alt" : "")} onClick={() => setModal(blank("feature"))}>+ New Feature</button>}
               {view !== "feature" && <button className="btn" onClick={() => setModal(blank("issue"))}>+ New Issue</button>}
             </div>}
-            <span className="live-dot" title="Live: changes from your team appear automatically">Live</span>
-            {!client && <NotificationBell requests={meetingEditRequests.filter((item) => item.projectId === projectId)} isAdmin={!!admin} meId={me.id} notice={dashboardNotice} onReview={reviewMeetingEditRequest} push={{ available: !!pushKey, status: pushStatus, busy: pushBusy, onEnable: turnOnPush, onTest: () => api("push-test", {}, key, projectId) }} />}
           </div>
         </header>}
 
@@ -2073,15 +2131,13 @@ export default function Page() {
               <div className="acts end"><button type="button" className="btn alt" onClick={() => { setPwOpen(false); setAmsg(""); }}>Cancel</button><button className="btn">Update password</button></div></form>}
             <div className="acts"><button className="btn alt" onClick={async () => { if (confirm("Sign out of all devices?")) { await stopPush(); await api("logoutall", {}, key); clearSession(); location.reload(); } }}>Sign out of all devices</button></div>
             {amsg && <p className="err">{amsg}</p>}</div>
-        </section>) : view === "files" ? (<section className="panel files-page">
+        </section>) : view === "files" ? (<section className={"panel files-page file-drop file-drop-area" + (filesDrop.dragging ? " over" : "")} {...filesDrop.bind}>
           <div className="subtabs" role="tablist">{CATS.map((c, i) => (<button key={c} role="tab" aria-selected={fc === i} className={"tab " + (fc === i ? "on" : "")} onClick={() => setFc(i)}>{c}<em>{files.filter((x) => x.cat === c).length}</em></button>))}</div>
           <div className="files-add">
-            <label className={"files-drop" + (dragOver ? " over" : "") + (uploading ? " busy" : "")}
-              onDragOver={(e) => { e.preventDefault(); setDragOver(true); }} onDragLeave={() => setDragOver(false)}
-              onDrop={(e) => { e.preventDefault(); setDragOver(false); const f = e.dataTransfer.files?.[0]; if (f) uploadOne(f); }}>
-              <input type="file" className="sr-only" accept={ATTACHMENT_ACCEPT} disabled={uploading} onChange={uploadFile} />
+            <label className={"files-drop" + (filesDrop.dragging ? " over" : "") + (uploading ? " busy" : "")}>
+              <input type="file" multiple className="sr-only" accept={ATTACHMENT_ACCEPT} disabled={uploading} onChange={uploadFile} />
               <span className="files-drop-icon"><Ic d={UPLOAD} /></span>
-              <span className="files-drop-text"><b>{uploading ? "Uploading…" : <>Click to upload <span>or drag a file here</span></>}</b><small>Saved to <strong>{CATS[fc]}</strong></small><small>{ATTACHMENT_HINT}</small></span>
+              <span className="files-drop-text"><b>{uploading ? "Uploading…" : <>Click to upload <span>or drag files anywhere on this page</span></>}</b><small>Saved to <strong>{CATS[fc]}</strong></small><small>{ATTACHMENT_HINT}</small></span>
             </label>
             <form className="files-link" onSubmit={(e) => { e.preventDefault(); addLink(); }}>
               <div className="files-link-head"><span className="files-drop-icon small"><Ic d={LINK} /></span><div><b>Add a document link</b><small>Google Drive, Docs, Figma, Notion…</small></div></div>
@@ -2160,7 +2216,7 @@ export default function Page() {
         </>)}
       </main>
 
-      {modal && (<div className="ov" onClick={() => setModal(null)}><form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={save}>
+      {modal && (<div className="ov" onClick={() => setModal(null)}><form className={"modal ticket-drop" + (ticketDrop.dragging ? " drop-over" : "")} onClick={(e) => e.stopPropagation()} onSubmit={save} {...ticketDrop.bind}>
         <h2>{modal.id ? "Edit " + modal.id : "New " + (modal.type === "issue" ? "Issue" : "Feature")}</h2>
         <div className="g">
           <label className="full">Title<input required {...f("title")} /></label>
@@ -2179,15 +2235,17 @@ export default function Page() {
           <label className="full">{client ? "Description" : "Description / fix details"}<textarea rows="4" maxLength={DESCRIPTION_CHAR_LIMIT} aria-invalid={wordCount(modal.details) > DESCRIPTION_WORD_LIMIT} {...f("details")} />
             <small className={"word-count" + (wordCount(modal.details) > DESCRIPTION_WORD_LIMIT ? " over" : "")} aria-live="polite">{wordCount(modal.details)} / {DESCRIPTION_WORD_LIMIT} words{wordCount(modal.details) > DESCRIPTION_WORD_LIMIT ? " — please shorten the description" : ""}</small></label>
           {!client && <label className="full">Resolution / solution (shown to the client)<textarea rows="3" {...f("resolution")} /></label>}
-          <div className="full ab"><b>Attachments</b>
+          <div className={"full ab file-drop" + (ticketDrop.dragging ? " over" : "")}><b>Attachments</b>
             <div className="tools up"><select value={modal._cat || CATS[CATS.length - 1]} onChange={(e) => setModal({ ...modal, _cat: e.target.value })}>{CATS.map((c) => <option key={c}>{c}</option>)}</select>
               <input type="file" multiple accept={ATTACHMENT_ACCEPT} onChange={(e) => {
                 const picked = [...e.target.files];
                 const problems = picked.map(attachmentError).filter(Boolean);
-                if (problems.length) { alert(problems.join("\n")); e.target.value = ""; }
-                setModal({ ...modal, _files: problems.length ? [] : picked });
+                e.target.value = "";
+                if (problems.length) return alert(problems.join("\n"));
+                setModal({ ...modal, _files: [...(modal._files || []), ...picked] });
               }} /></div>
-            <p className="note">{ATTACHMENT_HINT}</p>
+            {!!modal._files?.length && <ul className="drop-list">{modal._files.map((file, i) => <li key={i}><span>{file.name}</span><button type="button" aria-label={"Remove " + file.name} onClick={() => setModal({ ...modal, _files: modal._files.filter((_, j) => j !== i) })}>×</button></li>)}</ul>}
+            <p className="note">Drag files anywhere on this form, or pick them above. {ATTACHMENT_HINT}</p>
             <div className="tools up"><input placeholder="Or paste a link (Google Drive, Docs...)" value={modal._url || ""} onChange={(e) => setModal({ ...modal, _url: e.target.value })} />
               <input placeholder="Link name (optional)" value={modal._uname || ""} onChange={(e) => setModal({ ...modal, _uname: e.target.value })} /></div></div>
         </div>
