@@ -170,6 +170,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   // The Notes tab reads as text; Key points and each member's update open for editing on "Edit".
   const [editingKp, setEditingKp] = useState(false);
   const [editingCard, setEditingCard] = useState("");
+  const [kpAll, setKpAll] = useState(false);
   // Tasks from earlier meetings still not completed when the open note's meeting was held.
   const [carried, setCarried] = useState([]);
   const [carriedVersion, setCarriedVersion] = useState(0);
@@ -192,7 +193,9 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     setSelected(note); setBackTo("");
     setOpenMembers(new Set()); setOpenGroups(new Set()); setTaskPanels({}); setHighlightTask(""); setAddOpen(false);
     setTaskMember("all"); setTaskFilter("all"); setTaskQuery(""); setDrawerKey("");
-    setEditingKp(false); setEditingCard("");
+    setEditingKp(false); setEditingCard(""); setKpAll(false);
+    // A team member starts on their own update and tasks; Admins and Collaborators on everyone.
+    if (!canManageContent && me?.id) setTaskMember(me.id);
   };
   const toggleTaskPanel = (taskId, panel) => setTaskPanels((panels) => ({ ...panels, [taskId]: panels[taskId] === panel ? "" : panel }));
 
@@ -826,7 +829,16 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   const taskQ = taskQuery.trim().toLowerCase();
   const matchesQuery = (task) => !taskQ || `${task.title} ${task.description || ""}`.toLowerCase().includes(taskQ);
   const uniqueCards = (list) => { const seen = new Set(); return list.filter((task) => { const key = rowKey(task); if (seen.has(key)) return false; seen.add(key); return true; }); };
-  const memberScope = taskMember === "all" ? taskGroups : taskGroups.filter((group) => group.id === taskMember);
+  // Everyone in the open meeting, for the People list: whoever has tasks here or a member update; you first.
+  const noteCards = isTaskList ? [] : selected?.participantSummaries || [];
+  const navPeople = [...new Set([...taskGroups.map((group) => group.id), ...noteCards.map((card) => card.memberId)])]
+    .map((id) => {
+      const group = taskGroups.find((item) => item.id === id), card = noteCards.find((item) => item.memberId === id), tasks = group?.tasks || [];
+      return { id, name: group?.name || memberOf(id)?.name || card?.name || "Former member", total: tasks.length, done: tasks.filter((task) => task.status === "Completed").length, late: tasks.filter(isOverdue).length };
+    })
+    .sort((a, b) => (b.id === me?.id) - (a.id === me?.id));
+  const focus = navPeople.some((person) => person.id === taskMember) ? taskMember : "all";
+  const memberScope = focus === "all" ? taskGroups : taskGroups.filter((group) => group.id === focus);
   const scopedCards = uniqueCards(memberScope.flatMap((group) => group.tasks)).filter(matchesQuery);
   const filterCount = (filter) => scopedCards.filter((task) => passTaskFilter(task, filter)).length;
   const summaryOf = (tasks) => {
@@ -837,11 +849,14 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   const shownGroups = memberScope.map((group) => ({ ...group, summary: summaryOf(group.tasks), shown: group.tasks.filter((task) => matchesQuery(task) && passTaskFilter(task, taskFilter)) })).filter((group) => group.shown.length);
   const shownCount = taskView === "board" ? scopedCards.filter((task) => passTaskFilter(task, taskFilter)).length : shownGroups.length;
   const boardCards = scopedCards.filter((task) => passTaskFilter(task, taskFilter));
-  const taskPeople = [{ id: "all", name: "Everyone", tasks: uniqueCards(taskGroups.flatMap((group) => group.tasks)) }, ...taskGroups].map((group) => ({
-    id: group.id, name: group.name, total: group.tasks.length,
-    done: group.tasks.filter((task) => task.status === "Completed").length,
-    late: group.tasks.filter(isOverdue).length,
-  }));
+  const everyoneCards = uniqueCards(taskGroups.flatMap((group) => group.tasks));
+  const taskPeople = [
+    ...(navPeople.length > 1 ? [{ id: "all", name: "Everyone", total: everyoneCards.length, done: everyoneCards.filter((task) => task.status === "Completed").length, late: everyoneCards.filter(isOverdue).length }] : []),
+    ...navPeople,
+  ];
+  const personOn = (id) => taskPeople.length === 1 || focus === id;
+  const ownDone = selectedTasks.filter((task) => task.status === "Completed").length;
+  const ownPct = selectedTasks.length ? Math.round((ownDone / selectedTasks.length) * 100) : 0;
   const earlierLabel = (task) => `${task.origin.waiting ? `Weekly tasks · ${weekTitle(task.origin.date)}` : `${task.origin.title} · ${dateLabel(task.origin.date)}`}${task.status !== "Completed" ? ` · ${task.pendingDays} day${task.pendingDays === 1 ? "" : "s"}` : ""}`;
   // A deadline in words: Today, Tomorrow, In 3 days, 2 days late (the date itself shows on hover).
   const shortDue = (value) => {
@@ -1153,9 +1168,9 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
           </button>;
         })}
         {(notesOffset > 0 || notesHasMore) && <div className="tools"><button type="button" className="btn alt" disabled={!notesOffset || notesLoading} onClick={() => setNotesOffset(Math.max(0, notesOffset - 50))}>Previous</button><button type="button" className="btn alt" disabled={!notesHasMore || notesLoading} onClick={() => setNotesOffset(notesOffset + 50)}>{notesLoading ? "Loading…" : "Next"}</button></div>}
-        {selected && tab === "tasks" && taskGroups.length > 1 && <section className="mn-people" aria-label="People">
-          <h3>People</h3>
-          {taskPeople.map((person) => <button type="button" key={person.id} className={"mn-person" + (taskMember === person.id ? " on" : "")} aria-pressed={taskMember === person.id} onClick={() => setTaskMember(person.id)}>
+        {selected && (tab === "tasks" || tab === "overview") && !!taskPeople.length && <section className="mn-people" aria-label="People">
+          <h3>{taskPeople.length === 1 ? "You in this meeting" : "People"}</h3>
+          {taskPeople.map((person) => <button type="button" key={person.id} className={"mn-person" + (personOn(person.id) ? " on" : "")} aria-pressed={personOn(person.id)} onClick={() => setTaskMember(person.id)}>
             <i style={{ "--av": person.id === "all" ? "#0f172a" : avatarColor(person.id) }}>{person.id === "all" ? "All" : person.id === "unassigned" ? "?" : initials(person.name)}</i>
             <span className="mn-person-main">
               <span className="mn-person-name"><b>{person.name}</b>{person.late > 0 && <em>{person.late} late</em>}</span>
@@ -1163,6 +1178,27 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
             </span>
             <small>{person.done}/{person.total}</small>
           </button>)}
+        </section>}
+        {selected && tab === "tasks" && (() => {
+          const soon = scopedCards.filter((task) => task.status !== "Completed" && task.dueDate).sort((a, b) => String(a.dueDate).localeCompare(String(b.dueDate))).slice(0, 5);
+          return !!soon.length && <section className="mn-people mn-soon" aria-label="Due soon">
+            <h3>Due soon</h3>
+            {soon.map((task) => <button type="button" key={rowKey(task)} className={"mn-soon-item" + (drawerKey === rowKey(task) ? " on" : "")} onClick={() => setDrawerKey(rowKey(task))}>
+              <StatusIcon status={task.status || "Open"} />
+              <span><b>{task.title}</b><small className={isOverdue(task) ? "bad" : ""} title={fullDue(task.dueDate)}>{shortDue(task.dueDate)}</small></span>
+            </button>)}
+          </section>;
+        })()}
+        {selected && tab === "overview" && !isTaskList && <section className="mn-people mn-side-glance" aria-label="This meeting at a glance">
+          <h3>At a glance</h3>
+          <div className="mn-tt-progress big" style={{ "--pct": `${ownPct * 3.6}deg` }}>
+            <span className="mn-tt-ring" aria-hidden="true"><b>{ownPct}%</b></span>
+            <span><b>{ownDone} of {selectedTasks.length} done</b><small>tasks from this meeting</small></span>
+          </div>
+          <div className="mn-glance">
+            {[["open", "Open"], ["progress", "In progress"], ["late", "Overdue"], ["earlier", "From earlier"]].map(([id, label]) => <button type="button" key={id} className={id === "late" ? "bad" : id === "earlier" ? "warn" : ""} onClick={() => { setTab("tasks"); setTaskFilter(id); }}><small>{label}</small><b>{everyoneCards.filter((task) => passTaskFilter(task, id)).length}</b></button>)}
+          </div>
+          {(!!recordingUrls.length || !!selected.transcript) && <button type="button" className="mn-nlink" onClick={() => setTab("transcript")}>{recordingUrls.length ? `Recording · ${recordingUrls.length} clip${recordingUrls.length === 1 ? "" : "s"} ›` : "Transcript ›"}</button>}
         </section>}
       </div>
 
@@ -1233,116 +1269,125 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
 
         {tab === "overview" && (() => {
           const points = keyPointsOf(selected.summary);
+          const tagged = ["decision", "priority", "blocker", "next"].map((kind) => ({ kind, items: points.filter((point) => point.kind === kind) })).filter((group) => group.items.length);
+          const plain = points.filter((point) => !point.kind);
+          const LIMIT = 8;
+          const plainLimit = Math.max(4, LIMIT - tagged.reduce((sum, group) => sum + group.items.length, 0));
+          const plainShown = kpAll ? plain : plain.slice(0, plainLimit);
+          const canToggle = plain.length > plainLimit;
           const cards = selected.participantSummaries || [];
-          const glance = uniqueCards(taskGroups.flatMap((group) => group.tasks));
-          const ownDone = selectedTasks.filter((task) => task.status === "Completed").length;
-          const pct = selectedTasks.length ? Math.round((ownDone / selectedTasks.length) * 100) : 0;
+          const focusCards = focus === "all" ? cards : cards.filter((card) => card.memberId === focus);
           const looseMembers = cards.filter((card) => unassignedNextTasks(card).length).length;
-          const openTasks = (filter) => { setTab("tasks"); setTaskMember("all"); setTaskFilter(filter); };
+          const compact = focus === "all" && cards.length > 1;
+          const renderCard = (card) => {
+            const editing = editingCard === card.memberId;
+            const updates = (card.points || []).map((line) => String(line).trim()).filter(Boolean);
+            const next = (card.tasks || []).map((line) => String(line).trim()).filter(Boolean);
+            const loose = unassignedNextTasks(card);
+            const before = carriedPending.filter((task) => isTaskAssignee(task, card.memberId)).length;
+            const first = card.name.split(" ")[0];
+            const updateCard = (changes) => setSelected({ ...selected, participantSummaries: selected.participantSummaries.map((item) => item.memberId === card.memberId ? { ...item, ...changes } : item) });
+            return <article className={"mn-mcard wide" + (editing ? " editing" : "")} key={card.memberId} style={{ "--av": avatarColor(card.memberId) }}>
+              <header>
+                <i>{initials(card.name)}</i>
+                <span className="mn-mcard-name"><b>{card.name}</b><small>{memberOf(card.memberId)?.role || "Team member"}</small></span>
+                {before > 0 && <button type="button" className="mn-mcard-before" onClick={() => { setTab("tasks"); setTaskFilter("earlier"); }} title="See tasks from earlier meetings">↺ {before} from before</button>}
+                <em className={"pill " + (card.priority || "Medium")}>{card.priority || "Medium"}</em>
+                {canEditMember(card.memberId) && <button type="button" className={"mn-icon-btn" + (editing ? " on" : "")} aria-label={editing ? `Stop editing ${card.name}` : `Edit ${card.name}'s update`} aria-pressed={editing} onClick={() => setEditingCard(editing ? "" : card.memberId)}><Icon d={EDIT} /></button>}
+              </header>
+              {editing ? <div className="mn-mcard-fields">
+                <label>Updates (done, in progress, blockers)<textarea rows="4" value={(card.points || []).join("\n")} onChange={(event) => updateCard({ points: event.target.value.split("\n") })} /></label>
+                <label>Next tasks, one per line<textarea rows="4" value={(card.tasks || []).join("\n")} onChange={(event) => updateCard({ tasks: event.target.value.split("\n") })} /></label>
+                <button type="button" className="btn" onClick={() => setEditingCard("")}>Done</button>
+              </div> : <div className="mn-mcard-cols">
+                <div className="mn-mcard-sec">
+                  <small>Updates</small>
+                  {updates.length ? <ul className="mn-mcard-updates">{updates.map((line, index) => <li key={index}>{line}</li>)}</ul> : <p className="mn-nempty">No updates.</p>}
+                </div>
+                <div className="mn-mcard-sec">
+                  <small>Next tasks</small>
+                  {next.length ? <ul className="mn-mcard-next">{next.map((line, index) => {
+                    const task = selectedTasks.find((item) => isTaskAssignee(item, card.memberId) && item.title.trim() === line);
+                    const status = task?.status || "Open";
+                    return <li key={index}>
+                      <span>{line}</span>
+                      {task
+                        ? <button type="button" className={"mn-nchip st-" + status.replace(" ", "")} onClick={() => { setTab("tasks"); setDrawerKey("o:" + task.id); }} title="Open this task">{status === "Completed" ? "Done" : status}</button>
+                        : <em className="mn-nchip loose">Not a task yet</em>}
+                    </li>;
+                  })}</ul> : <p className="mn-nempty">No next tasks.</p>}
+                </div>
+              </div>}
+              {!editing && canManageContent && <footer className="mn-mcard-foot">
+                {!!loose.length && <button type="button" className="mn-mcard-assign" disabled={busy} onClick={() => assignNextTasks(card)}>{loose.length === 1 ? `Make this next task a task for ${first}` : `Make these ${loose.length} next tasks tasks for ${first}`}</button>}
+                <button type="button" className="mn-nlink" onClick={() => { setTab("tasks"); addTaskFor(card.memberId); }}>+ Add a task</button>
+              </footer>}
+            </article>;
+          };
           return <div className="mn-notes">
-          <div className="mn-notes-main">
+            {taskPeople.length > 1 && <div className="mn-people-chips" role="group" aria-label="Show the update of">
+              {taskPeople.map((person) => <button type="button" key={person.id} className={personOn(person.id) ? "on" : ""} aria-pressed={personOn(person.id)} onClick={() => setTaskMember(person.id)}>
+                <i style={{ "--av": person.id === "all" ? "#0f172a" : avatarColor(person.id) }}>{person.id === "all" ? "All" : initials(person.name)}</i>
+                <span>{person.id === "all" ? "Everyone" : person.name.split(" ")[0]}</span>
+              </button>)}
+            </div>}
+
             <section className="mn-nblock">
               <header className="mn-nhead">
                 <h3>Key points</h3>
+                {!!points.length && <small>{points.length} point{points.length === 1 ? "" : "s"}</small>}
                 {canManageContent && (editingKp
                   ? <button type="button" className="mn-nedit on" onClick={() => setEditingKp(false)}>Done</button>
                   : <button type="button" className="mn-nedit" onClick={() => setEditingKp(true)}>{points.length ? "Edit" : "Add"}</button>)}
               </header>
-              {editingKp
-                ? <>
-                  <small className="mn-nhint">One point per line. Start a line with Decision:, Priority:, Blocker: or Next: to colour it. Type @ to mention someone.</small>
-                  <MentionField as="textarea" people={mentionPeople} rows="7" maxLength="20000" value={selected.summary || ""} onChange={(event) => setSelected({ ...selected, summary: event.target.value })} placeholder={"Decision: …\nPriority: …\nBlocker: …\nNext: …"} aria-label="Key points" />
-                </>
-                : points.length
-                  ? <ul className="mn-points">{points.map((point, index) => <li key={index} className={point.kind ? "k-" + point.kind : ""}>
-                    <i aria-hidden="true" />
-                    <span>{point.kind && <b>{point.label}</b>}<MentionText text={point.text} people={members} /></span>
-                  </li>)}</ul>
-                  : <p className="mn-nempty">No key points yet.</p>}
+              {editingKp ? <>
+                <small className="mn-nhint">One point per line. Start a line with Decision:, Priority:, Blocker: or Next: to put it in that group. Type @ to mention someone.</small>
+                <MentionField as="textarea" people={mentionPeople} rows="8" maxLength="20000" value={selected.summary || ""} onChange={(event) => setSelected({ ...selected, summary: event.target.value })} placeholder={"Decision: …\nPriority: …\nBlocker: …\nNext: …"} aria-label="Key points" />
+              </> : !points.length ? <p className="mn-nempty">No key points yet.</p> : <>
+                {!!tagged.length && <div className="mn-kp-groups">{tagged.map((group) => <div key={group.kind} className={"mn-kp-group k-" + group.kind}>
+                  <b>{group.items[0].label}{group.items.length > 1 ? "s" : ""}</b>
+                  <ul>{group.items.map((point, index) => <li key={index}><MentionText text={point.text} people={members} /></li>)}</ul>
+                </div>)}</div>}
+                {!!plainShown.length && <ul className="mn-kp-list">{plainShown.map((point, index) => <li key={index}><MentionText text={point.text} people={members} /></li>)}</ul>}
+                {canToggle && <button type="button" className="mn-nlink" onClick={() => setKpAll(!kpAll)}>{kpAll ? "Show fewer" : `Show all ${points.length} points`}</button>}
+              </>}
             </section>
 
             {!!cards.length && <section className="mn-nmembers">
               <header className="mn-nhead">
-                <h3>Member updates</h3>
-                <small>{cards.length} member{cards.length === 1 ? "" : "s"}{canManageContent && looseMembers ? ` · ${looseMembers} with next tasks that are not tasks yet` : ""}</small>
+                <h3>{compact ? "Member updates" : focusCards.length ? `${focusCards[0].name.split(" ")[0]}'s update` : "Member update"}</h3>
+                <small>{compact ? `${cards.length} members${canManageContent && looseMembers ? ` · ${looseMembers} with next tasks that are not tasks yet` : ""} · pick one to read it` : ""}</small>
+                {!compact && cards.length > 1 && taskPeople.length > 1 && <button type="button" className="mn-nedit" onClick={() => setTaskMember("all")}>All members</button>}
               </header>
-              <div className="mn-mcards">{cards.map((card) => {
-                const editing = editingCard === card.memberId;
+              {compact ? <div className="mn-mrows">{cards.map((card) => {
                 const updates = (card.points || []).map((line) => String(line).trim()).filter(Boolean);
                 const next = (card.tasks || []).map((line) => String(line).trim()).filter(Boolean);
-                const loose = unassignedNextTasks(card);
+                const loose = unassignedNextTasks(card).length;
                 const before = carriedPending.filter((task) => isTaskAssignee(task, card.memberId)).length;
-                const first = card.name.split(" ")[0];
-                const updateCard = (changes) => setSelected({ ...selected, participantSummaries: selected.participantSummaries.map((item) => item.memberId === card.memberId ? { ...item, ...changes } : item) });
-                return <article className={"mn-mcard" + (editing ? " editing" : "")} key={card.memberId} style={{ "--av": avatarColor(card.memberId) }}>
-                  <header>
-                    <i>{initials(card.name)}</i>
-                    <span className="mn-mcard-name"><b>{card.name}</b><small>{memberOf(card.memberId)?.role || "Team member"}</small></span>
-                    {before > 0 && <button type="button" className="mn-mcard-before" onClick={() => { setTab("tasks"); setTaskMember(card.memberId); setTaskFilter("earlier"); }} title="See tasks from earlier meetings">↺ {before} from before</button>}
-                    <em className={"pill " + (card.priority || "Medium")}>{card.priority || "Medium"}</em>
-                    {canEditMember(card.memberId) && <button type="button" className={"mn-icon-btn" + (editing ? " on" : "")} aria-label={editing ? `Stop editing ${card.name}` : `Edit ${card.name}'s update`} aria-pressed={editing} onClick={() => setEditingCard(editing ? "" : card.memberId)}><Icon d={EDIT} /></button>}
-                  </header>
-                  {editing ? <div className="mn-mcard-fields">
-                    <label>Updates (done, in progress, blockers)<textarea rows="3" value={(card.points || []).join("\n")} onChange={(event) => updateCard({ points: event.target.value.split("\n") })} /></label>
-                    <label>Next tasks, one per line<textarea rows="3" value={(card.tasks || []).join("\n")} onChange={(event) => updateCard({ tasks: event.target.value.split("\n") })} /></label>
-                    <button type="button" className="btn" onClick={() => setEditingCard("")}>Done</button>
-                  </div> : <>
-                    <div className="mn-mcard-sec">
-                      <small>Updates</small>
-                      {updates.length ? <ul className="mn-mcard-updates">{updates.map((line, index) => <li key={index}>{line}</li>)}</ul> : <p className="mn-nempty">No updates.</p>}
-                    </div>
-                    <div className="mn-mcard-sec">
-                      <small>Next tasks</small>
-                      {next.length ? <ul className="mn-mcard-next">{next.map((line, index) => {
-                        const task = selectedTasks.find((item) => isTaskAssignee(item, card.memberId) && item.title.trim() === line);
-                        const status = task?.status || "Open";
-                        return <li key={index}>
-                          <span>{line}</span>
-                          {task
-                            ? <button type="button" className={"mn-nchip st-" + status.replace(" ", "")} onClick={() => { setTab("tasks"); setDrawerKey("o:" + task.id); }} title="Open this task">{status === "Completed" ? "Done" : status}</button>
-                            : <em className="mn-nchip loose">Not a task yet</em>}
-                        </li>;
-                      })}</ul> : <p className="mn-nempty">No next tasks.</p>}
-                    </div>
-                    {canManageContent && <footer className="mn-mcard-foot">
-                      {!!loose.length && <button type="button" className="mn-mcard-assign" disabled={busy} onClick={() => assignNextTasks(card)}>{loose.length === 1 ? `Make this next task a task for ${first}` : `Make these ${loose.length} next tasks tasks for ${first}`}</button>}
-                      <button type="button" className="mn-nlink" onClick={() => { setTab("tasks"); addTaskFor(card.memberId); }}>+ Add a task</button>
-                    </footer>}
-                  </>}
-                </article>;
+                return <button type="button" key={card.memberId} className="mn-mrow" style={{ "--av": avatarColor(card.memberId) }} onClick={() => { setTaskMember(card.memberId); setEditingCard(""); }}>
+                  <i>{initials(card.name)}</i>
+                  <span className="mn-mrow-main">
+                    <b>{card.name}</b>
+                    <small>{updates[0] || "No updates"}</small>
+                  </span>
+                  <span className="mn-mrow-tags">
+                    <em>{updates.length} update{updates.length === 1 ? "" : "s"}</em>
+                    <em>{next.length} next</em>
+                    {canManageContent && loose > 0 && <em className="loose">{loose} not a task</em>}
+                    {before > 0 && <em className="warn">↺ {before}</em>}
+                  </span>
+                  <span className="mn-trow-go" aria-hidden="true"><Icon d="M9 6l6 6-6 6" size={15} /></span>
+                </button>;
               })}</div>
+                : focusCards.length ? focusCards.map(renderCard)
+                  : <p className="mn-nempty">{focus === me?.id ? "You have no update in this meeting." : "No update from this member in this meeting."}</p>}
             </section>}
-          </div>
-
-          <aside className="mn-notes-side">
-            <section className="mn-nside">
-              <h3>At a glance</h3>
-              <div className="mn-tt-progress big" style={{ "--pct": `${pct * 3.6}deg` }}>
-                <span className="mn-tt-ring" aria-hidden="true"><b>{pct}%</b></span>
-                <span><b>{ownDone} of {selectedTasks.length} task{selectedTasks.length === 1 ? "" : "s"} done</b><small>from this meeting</small></span>
-              </div>
-              <div className="mn-glance">
-                {[["open", "Open"], ["progress", "In progress"], ["late", "Overdue"], ["earlier", "From earlier"]].map(([id, label]) => <button type="button" key={id} className={id === "late" ? "bad" : id === "earlier" ? "warn" : ""} onClick={() => openTasks(id)}><small>{label}</small><b>{glance.filter((task) => passTaskFilter(task, id)).length}</b></button>)}
-              </div>
-              <button type="button" className="mn-nlink" onClick={() => openTasks("all")}>See all tasks ›</button>
-            </section>
-            {(!!recordingUrls.length || !!selected.transcript) && <section className="mn-nside">
-              <h3>{recordingUrls.length ? "Recording" : "Transcript"}</h3>
-              {!!recordingUrls.length && <audio controls preload="metadata" src={recordingUrls[0]}>Recording playback is unavailable in this browser.</audio>}
-              {recordingUrls.length > 1 && <small className="mn-nhint">{recordingUrls.length} clips in all</small>}
-              <button type="button" className="mn-nlink" onClick={() => setTab("transcript")}>{recordingUrls.length ? "All clips and the transcript ›" : "Open the transcript ›"}</button>
-            </section>}
-            <section className="mn-nside">
-              <h3>Quick actions</h3>
-              <button type="button" className="btn" onClick={() => { setTab("tasks"); setAddOpen(true); }}>+ Add a task</button>
-            </section>
-          </aside>
-        </div>;
+          </div>;
         })()}
 
         {tab === "tasks" && <div className="mn-pane mn-tt">
-          {taskGroups.length > 1 && <div className="mn-people-chips" role="group" aria-label="Show the tasks of">
-            {taskPeople.map((person) => <button type="button" key={person.id} className={taskMember === person.id ? "on" : ""} aria-pressed={taskMember === person.id} onClick={() => setTaskMember(person.id)}>
+          {taskPeople.length > 1 && <div className="mn-people-chips" role="group" aria-label="Show the tasks of">
+            {taskPeople.map((person) => <button type="button" key={person.id} className={personOn(person.id) ? "on" : ""} aria-pressed={personOn(person.id)} onClick={() => setTaskMember(person.id)}>
               <i style={{ "--av": person.id === "all" ? "#0f172a" : avatarColor(person.id) }}>{person.id === "all" ? "All" : initials(person.name)}</i>
               <span>{person.id === "all" ? "Everyone" : person.name.split(" ")[0]}</span><b>{person.total}</b>
             </button>)}
@@ -1352,13 +1397,13 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
             return <div className="mn-tt-tiles" role="group" aria-label="Filter tasks">
               <div className="mn-tt-progress" style={{ "--pct": `${pct * 3.6}deg` }}>
                 <span className="mn-tt-ring" aria-hidden="true"><b>{pct}%</b></span>
-                <span><b>{done} of {total} done</b><small>{taskMember === "all" ? "Everyone" : memberOf(taskMember)?.name || "This member"}</small></span>
+                <span><b>{done} of {total} done</b><small>{focus === "all" ? "Everyone" : memberOf(focus)?.name || "This member"}</small></span>
               </div>
               {TASK_FILTERS.map(([id, label]) => <button type="button" key={id} className={(taskFilter === id ? "on" : "") + (id === "late" ? " bad" : id === "earlier" ? " warn" : "")} aria-pressed={taskFilter === id} onClick={() => setTaskFilter(id)}><small>{id === "all" ? "All tasks" : label}</small><b>{filterCount(id)}</b></button>)}
             </div>;
           })()}
           {!!taskGroups.length && <div className="mn-tt-bar">
-            <b className="mn-tt-scope">{taskMember === "all" ? "Everyone" : memberOf(taskMember)?.name || "Unassigned"}{taskFilter !== "all" ? ` · ${TASK_FILTERS.find(([id]) => id === taskFilter)?.[1]}` : ""}</b>
+            <b className="mn-tt-scope">{focus === "all" ? "Everyone" : memberOf(focus)?.name || "Unassigned"}{taskFilter !== "all" ? ` · ${TASK_FILTERS.find(([id]) => id === taskFilter)?.[1]}` : ""}</b>
             <label className="mn-tt-search">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
               <input type="search" placeholder="Search tasks" aria-label="Search tasks" value={taskQuery} onChange={(event) => setTaskQuery(event.target.value)} />

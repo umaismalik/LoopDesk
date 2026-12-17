@@ -255,3 +255,5 @@ html[data-theme="dark"] .mn-tt-tiles>button.warn small,html[data-theme="dark"] .
 html[data-theme="dark"] .mn-mcard-before{background:hsl(34 42% 17%);color:hsl(15 79% 68%)}
 html[data-theme="dark"] .mn-mcard-assign:hover{background:hsl(240 40% 25%)}
 html[data-theme="dark"] .mn-mcard.editing{border-color:hsl(240 40% 45%)}
+html[data-theme="dark"] .mn-mrow-tags em.warn{background:hsl(34 42% 17%);color:hsl(15 79% 68%)}
+html[data-theme="dark"] .mn-kp-group.k-blocker>b{color:hsl(15 79% 68%)}
