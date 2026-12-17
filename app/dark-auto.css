@@ -248,3 +248,10 @@ html[data-theme="dark"] .mn-tt-earlier{color:hsl(15 79% 68%)!important}
 html[data-theme="dark"] .mn-board-card.on{border-color:hsl(240 40% 45%)}
 @keyframes mn-flash-dark{from{background:hsl(45 40% 20%)}}
 html[data-theme="dark"] .mn-trow.highlight{animation-name:mn-flash-dark}
+html[data-theme="dark"] .mn-tt-tiles>button.warn,html[data-theme="dark"] .mn-glance button.warn{background:hsl(30 30% 13%);border-color:hsl(32 40% 25%)}
+html[data-theme="dark"] .mn-tt-tiles>button.bad{background:hsl(0 30% 13%);border-color:hsl(0 40% 25%)}
+html[data-theme="dark"] .mn-tt-tiles>button.on{background:var(--pri);border-color:var(--pri)}
+html[data-theme="dark"] .mn-tt-tiles>button.warn small,html[data-theme="dark"] .mn-glance button.warn small,html[data-theme="dark"] .mn-points li.k-blocker b{color:hsl(15 79% 68%)}
+html[data-theme="dark"] .mn-mcard-before{background:hsl(34 42% 17%);color:hsl(15 79% 68%)}
+html[data-theme="dark"] .mn-mcard-assign:hover{background:hsl(240 40% 25%)}
+html[data-theme="dark"] .mn-mcard.editing{border-color:hsl(240 40% 45%)}
