@@ -1077,7 +1077,8 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
                 <div className="mn-prop mn-prop-wide"><span>Assignees</span>{editable ? <MemberPicker label="Assignees" value={taskAssigneeIds(task)} members={assignableMembers(taskAssigneeIds(task))} onChange={(ids) => { if (canManageContent || ids.length) updateTask(withAssignees({}, ids)); }} /> : <div className="mn-prop-people">{taskAssigneeIds(task).map((id) => memberOf(id) && <span key={id} className="mn-assignee"><i style={{ "--av": avatarColor(id) }}>{initials(memberOf(id).name)}</i>{memberOf(id).name}</span>)}{!taskAssigneeIds(task).some((id) => memberOf(id)) && <em>Nobody</em>}</div>}</div>
                 <div className="mn-prop"><span>Priority</span>{editable ? <select value={task.priority || "Medium"} onChange={(event) => updateTask({ priority: event.target.value })}><option>High</option><option>Medium</option><option>Low</option></select> : <b><span className={"pill " + (task.priority || "Medium")}>{task.priority || "Medium"}</span></b>}</div>
                 <div className="mn-prop"><span>Deadline</span>{editable ? <input type="datetime-local" value={localDateTime(task.dueDate)} onChange={(event) => updateTask({ dueDate: event.target.value ? new Date(event.target.value).toISOString() : "" })} /> : null}{(!editable || isOverdue(task)) && <b className={"mn-prop-due" + (isOverdue(task) ? " bad" : "")}>{isOverdue(task) ? "Overdue · " : ""}{dueLabel(task.dueDate)}</b>}</div>
-                {(canManageContent || addedByMe(task)) && <div className="mn-prop mn-prop-wide mn-prop-actions">
+                {(canManageContent || addedByMe(task) || task.createdBy) && <div className="mn-prop mn-prop-wide mn-prop-actions">
+                  {task.createdBy && <small className="mn-prop-created">Created{task.createdAt ? ` ${dateLabel(String(task.createdAt).slice(0, 10))}` : ""} by {addedByMe(task) ? "you" : task.createdByName || memberOf(task.createdBy)?.name || "a member"}</small>}
                   {canManageContent && <button type="button" className="ic dl" onClick={() => setSelected({ ...selected, tasks: selected.tasks.filter((item) => item.id !== task.id) })}>Remove task</button>}
                   {!canManageContent && addedByMe(task) && <button type="button" className="ic dl" disabled={busy} onClick={() => removeOwnTask(task)}>Remove task</button>}
                 </div>}
@@ -1513,20 +1514,34 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
       </article>}
     </div>}
 
-    {section === "meetings" && drawerTask && <>
+    {section === "meetings" && drawerTask && (() => {
+      // The tasks in the order they show (list or board), for ‹ › stepping between them.
+      const order = taskView === "board" ? boardCards : uniqueCards(shownGroups.flatMap((group) => group.shown));
+      const at = order.findIndex((task) => rowKey(task) === drawerKey);
+      const step = (by) => { const next = order[at + by]; if (next) setDrawerKey(rowKey(next)); };
+      const dirty = !drawerTask.carriedCard && (editAccess || hasOwnEditable) && JSON.stringify(selected) !== baselineRef.current;
+      return <>
       <div className="mn-drawer-backdrop" onClick={() => setDrawerKey("")} aria-hidden="true" />
-      <aside className="mn-drawer" role="dialog" aria-label={`Task: ${drawerTask.title}`}>
+      <aside className="mn-drawer" role="dialog" aria-modal="true" aria-label={`Task: ${drawerTask.title}`}>
         <header className="mn-drawer-head">
-          <small>{drawerTask.carriedCard ? "Task from an earlier meeting" : "Task details"}</small>
+          <nav className="mn-crumbs" aria-label="Where this task is">
+            <span>{isTaskList ? WAITING_TITLE : selected.title}</span><i aria-hidden="true">›</i>
+            <span>{focus === "all" ? "Everyone" : memberOf(focus)?.name || "Unassigned"}{at >= 0 ? ` · task ${at + 1} of ${order.length}` : ""}</span>
+            {drawerTask.carriedCard && <em>From an earlier meeting</em>}
+          </nav>
+          <button type="button" className="mn-step" disabled={at <= 0} onClick={() => step(-1)} aria-label="Previous task">‹</button>
+          <button type="button" className="mn-step" disabled={at < 0 || at >= order.length - 1} onClick={() => step(1)} aria-label="Next task">›</button>
           <button type="button" className="mn-drawer-close" onClick={() => setDrawerKey("")} aria-label="Close task details">×</button>
         </header>
         <div className="mn-drawer-body">{renderTaskCard(drawerTask)}</div>
-        {!drawerTask.carriedCard && (editAccess || hasOwnEditable) && JSON.stringify(selected) !== baselineRef.current && <footer className="mn-drawer-save">
+        {dirty && <footer className="mn-drawer-save">
           <span>You have unsaved changes</span>
+          <button type="button" className="btn alt" disabled={busy} onClick={() => { try { setSelected(JSON.parse(baselineRef.current)); } catch {} }}>Discard</button>
           <button type="button" className="btn" disabled={busy} onClick={save}>{busy ? "Saving…" : "Save changes"}</button>
         </footer>}
       </aside>
-    </>}
+      </>;
+    })()}
 
     {viewer && <div className="ov mn-viewer" onClick={() => setViewer(null)} role="dialog" aria-modal="true" aria-label={viewer.file.name}>
       <div className="mn-viewer-box" onClick={(event) => event.stopPropagation()}>

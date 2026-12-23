@@ -592,8 +592,6 @@ button.mn-trow-status:hover svg{transform:scale(1.1)}
 .mn-drawer-body .mn-task.carried{background:transparent}
 .mn-drawer-body .mn-task-title{font-size:17px;font-weight:800}
 .mn-drawer-save{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;border-top:1px solid var(--line);background:var(--card-2);font-size:13px;color:var(--ink-2)}
-@media (min-width:1280px){.mn.has-drawer .mn-layout{padding-right:452px}}
-@media (max-width:1279px){.mn-drawer-backdrop{display:block;position:fixed;inset:0;z-index:59;background:rgba(15,23,42,.35);animation:fade-in .2s ease-out}}
 @media (max-width:900px){.mn-people-chips{display:flex}}
 @media (max-width:640px){
   .mn-drawer{top:auto;left:0;right:0;bottom:0;width:auto;max-height:88vh;border-radius:22px 22px 0 0;border-bottom:0;animation:mn-sheet-in .25s ease-out}
@@ -761,49 +759,60 @@ button.mn-trow-status:hover svg{transform:scale(1.1)}
 }
 @media (pointer:coarse){.mn-tt-search{height:44px}.mn-tt-search input{font-size:16px!important}}
 
-/* Task detail open: a focused, two-pane workspace.
-   Wide screens: the meetings column folds into a slim rail of people, the task list stays readable in the middle,
-   and the task opens in a wide panel with the work (title, description, files, comments) on the left and its
-   properties (status, assignees, priority, deadline) in a side column on the right, as in Jira or Linear. */
-.mn{--mn-drawer-w:min(720px,calc(100vw - 24px))}
-.mn-drawer{width:var(--mn-drawer-w);container:taskpane/inline-size}
-@media (min-width:1280px){
-  .mn{--mn-drawer-w:clamp(520px,44vw,820px)}
-  .mn.has-drawer .mn-layout{grid-template-columns:64px minmax(0,1fr);padding-right:calc(var(--mn-drawer-w) + 12px);transition:padding .2s ease-out}
-  .mn.has-drawer .mn-list>:not(.mn-people),.mn.has-drawer .mn-list>.mn-soon,.mn.has-drawer .mn-list>.mn-side-glance{display:none}
-  .mn.has-drawer .mn-people{padding:6px;gap:4px;margin-top:0;justify-items:center}
-  .mn.has-drawer .mn-people h3,.mn.has-drawer .mn-person-main,.mn.has-drawer .mn-person>small{display:none}
-  .mn.has-drawer .mn-person{justify-content:center;width:48px;min-height:48px;padding:0;gap:0}
-  .mn.has-drawer .mn-person.on{box-shadow:inset 0 0 0 2px var(--pri)}
-}
-.mn-drawer-body{padding:18px 20px}
-.mn-drawer-body .mn-task{display:flex;flex-direction:column;gap:14px}
-.mn-drawer-body .mn-task-main{display:contents}
-.mn-drawer-body .mn-task-main>*{order:5}
-.mn-drawer-body .mn-earlier-tag{order:0}
-.mn-drawer-body .mn-task-top{order:1}
-.mn-drawer-body .mn-task-flags{order:2}
-.mn-drawer-body .mn-task-props{order:3}
-.mn-drawer-body .mn-dtabs{order:4}
-.mn-drawer-body .mn-task-title{font-size:20px;line-height:1.3;font-weight:800;letter-spacing:-.01em}
+/* Task detail: a centered window over a dimmed page (option A). The list and board keep their full width;
+   the window has the work (title, tags, tabs, description, files, comments) on the left and the task's
+   properties (status, assignees, priority, deadline) in a column on the right. Fades in, no sliding. */
+.mn-drawer-backdrop{display:block;position:fixed;inset:0;z-index:59;background:rgba(15,23,42,.45);animation:fade-in .16s ease-out}
+.mn-drawer{inset:0;top:0;right:0;bottom:0;margin:auto;width:min(940px,calc(100vw - 48px));height:min(760px,calc(100vh - 48px));border-radius:18px;box-shadow:0 24px 64px rgba(15,23,42,.28);animation:mn-win-in .16s ease-out;container:taskpane/inline-size}
+@keyframes mn-win-in{from{opacity:0;transform:scale(.98)}}
+.mn-drawer-head{gap:6px;padding:12px 14px 12px 20px}
+.mn-crumbs{flex:1;min-width:0;display:flex;align-items:center;gap:8px;font-size:13px;color:var(--mut);white-space:nowrap;overflow:hidden}
+.mn-crumbs>span{overflow:hidden;text-overflow:ellipsis}
+.mn-crumbs>i{font-style:normal;color:var(--mut-2,#94a3b8)}
+.mn-crumbs>em{font-style:normal;font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:#fff7ed;color:#9a3412}
+.mn-step{width:36px;height:36px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink-2);font-size:18px;line-height:1;cursor:pointer}
+.mn-step:hover:not(:disabled){background:var(--card-2)}
+.mn-step:disabled{opacity:.4;cursor:default}
+.mn-drawer-body{flex:1;min-height:0;overflow:hidden;padding:0;display:flex}
+.mn-drawer-body>.mn-task{flex:1;min-width:0;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:0}
+.mn-drawer-body .mn-task-main{min-width:0;overflow:auto;overscroll-behavior:contain;padding:24px 28px;display:flex;flex-direction:column;gap:14px}
+.mn-drawer-body .mn-task-title{font-size:22px;line-height:1.3;font-weight:800;letter-spacing:-.01em}
 .mn-task-flags{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;font-size:12px;color:var(--ink-2)}
 .mn-task-flags:empty{display:none}
-.mn-task-props{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 14px;padding:14px;border:1px solid var(--line);border-radius:14px;background:var(--card-2)}
+.mn-task-props{display:flex;flex-direction:column;gap:18px;padding:24px 20px;border-left:1px solid var(--line);background:var(--card-2);overflow:auto}
 .mn-prop{display:grid;gap:6px;align-content:start;min-width:0}
 .mn-prop>span{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--mut)}
 .mn-prop>b{font-size:13px;font-weight:600;color:var(--ink)}
 .mn-prop>select,.mn-prop>input{width:100%;min-height:38px}
 .mn-prop .mn-status{width:100%}
-.mn-prop-wide{grid-column:1/-1}
 .mn-prop-due.bad{color:var(--bad,#dc2626)}
 .mn-prop-people{display:flex;flex-wrap:wrap;gap:6px}
 .mn-prop-people em{font-size:13px;color:var(--mut);font-style:normal}
-.mn-prop-actions{padding-top:10px;border-top:1px solid var(--line)}
+.mn-prop-actions{margin-top:auto;padding-top:14px;border-top:1px solid var(--line);gap:8px}
 .mn-prop-actions .ic.dl{justify-self:start}
-@container taskpane (min-width:580px){
-  .mn-drawer-body .mn-task{display:grid;grid-template-columns:minmax(0,1fr) 224px;gap:22px;align-items:start}
-  .mn-drawer-body .mn-task-main{display:flex;flex-direction:column;gap:14px;min-width:0}
-  .mn-drawer-body .mn-task-props{grid-template-columns:minmax(0,1fr);position:sticky;top:0;gap:16px}
+.mn-prop-created{font-size:12px;color:var(--mut)}
+.mn-drawer-save{gap:10px;padding:12px 18px;background:var(--card)}
+.mn-drawer-save>span{margin-right:auto;color:var(--mut)}
+/* A narrow window (tablet, small laptop): one column, the properties as a card under the title. */
+@container taskpane (max-width:719px){
+  .mn-drawer-body{overflow:auto;overscroll-behavior:contain}
+  .mn-drawer-body>.mn-task{display:flex;flex-direction:column;gap:14px;padding:18px 20px;height:max-content}
+  .mn-drawer-body .mn-task-main{display:contents}
+  .mn-drawer-body .mn-task-main>*{order:5}
+  .mn-drawer-body .mn-earlier-tag{order:0}
+  .mn-drawer-body .mn-task-top{order:1}
+  .mn-drawer-body .mn-task-flags{order:2}
+  .mn-drawer-body .mn-task-props{order:3;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 14px;padding:14px;border:1px solid var(--line);border-radius:14px;overflow:visible}
+  .mn-drawer-body .mn-dtabs{order:4}
+  .mn-prop-wide{grid-column:1/-1}
+  .mn-prop-actions{margin-top:0;padding-top:10px}
 }
-@media (max-width:640px){.mn-drawer{width:auto}.mn-drawer-body{padding:14px 16px}.mn-drawer-body .mn-task-title{font-size:18px}}
-@media (prefers-reduced-motion:reduce){.mn.has-drawer .mn-layout{transition:none}}
+/* Phones: the same window opens as a sheet from the bottom. */
+@media (max-width:640px){
+  .mn-drawer{inset:auto 0 0 0;margin:0;width:auto;height:auto;max-height:90vh;border-radius:22px 22px 0 0;animation:mn-sheet-in .22s ease-out}
+  .mn-drawer-body>.mn-task{padding:14px 16px}
+  .mn-drawer-body .mn-task-title{font-size:18px}
+  .mn-crumbs>span:first-child,.mn-crumbs>i{display:none}
+}
+@media (prefers-reduced-motion:reduce){.mn-drawer,.mn-drawer-backdrop{animation:none}}
+html[data-theme="dark"] .mn-crumbs>em{background:rgba(251,146,60,.16);color:#fdba74}html[data-theme="dark"] .mn-drawer-backdrop{background:rgba(2,6,23,.6)}
