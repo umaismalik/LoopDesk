@@ -636,3 +636,11 @@ input.mn-task-title:focus{border-color:var(--pri)!important;background:#fff!impo
   .mn-task-top>.mn-task-title{flex:1 1 100%}
   .mn-task-top>.mn-task-tools{margin-left:auto}
 }
+/* Monthly report: Completion / Workload switch and the workload rows. */
+.mtr-views{flex:none}
+.mtr-who{display:block;font-size:17px!important;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mtr-top{margin-left:8px;padding:2px 8px;border-radius:999px;background:var(--pri-soft);color:var(--pri-ink);font-size:11px;font-style:normal;font-weight:700;vertical-align:2px}
+.mtr-bar.load.heavy i{background:#ea580c}.mtr-bar.load.even i{background:var(--pri)}.mtr-bar.load.light i{background:#94a3b8}
+.mtr-level.heavy{color:#c2410c}.mtr-level.light{color:var(--mut)}
+html[data-theme="dark"] .mtr-level.heavy{color:#fdba74}
+@media (max-width:640px){.mtr-summary{grid-template-columns:repeat(2,minmax(0,1fr))}.mtr-row{grid-template-columns:34px minmax(0,1fr) auto}.mtr-row .mtr-bar{grid-column:2/-1;grid-row:2}}
