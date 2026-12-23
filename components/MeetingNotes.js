@@ -989,18 +989,9 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
               if (task.carriedCard) {
                 const draftKey = task.origin.noteId + task.id;
                 return <article id={"mn-task-" + task.id} className={"mn-task carried st-" + String(task.status || "Open").replace(" ", "") + (isOverdue(task) ? " overdue" : "")} key={draftKey}>
+                <div className="mn-task-main">
                 <div className="mn-earlier-tag">{task.status === "Completed" ? "From an earlier meeting · completed since" : "From an earlier meeting"}</div>
-                <div className="mn-task-top">
-                  <p className="mn-task-title">{task.title}</p>
-                  <span className={"pill " + (task.priority || "Medium")}>{task.priority || "Medium"}</span>
-                </div>
-                <div className="mn-task-meta">
-                  {ownTask(task)
-                    ? <select className={"mn-status st " + String(task.status || "Open").replace(" ", "")} aria-label="Task status" disabled={busy} value={task.status} onChange={(event) => updateCarriedStatus(task, event.target.value)}><option>Open</option><option>In Progress</option><option>Completed</option></select>
-                    : <span className={"pill st " + String(task.status || "Open").replace(" ", "")}>{task.status}</span>}
-                  <span className={"mn-due" + (isOverdue(task) ? " bad" : "")}>⏰ {isOverdue(task) ? "Overdue · " : ""}{dueLabel(task.dueDate)}</span>
-                  {taskAssigneeIds(task).map((id) => memberOf(id) && <span key={id} className="mn-assignee"><i style={{ "--av": avatarColor(id) }}>{initials(memberOf(id).name)}</i>{memberOf(id).name}</span>)}
-                </div>
+                <div className="mn-task-top"><p className="mn-task-title">{task.title}</p></div>
                 {drawerTabsBar(task, { comments: canManageContent || ownTask(task) || taggedMe(task) })}
                 {drawerTab === "details" && task.description && <p className="mn-carried-desc"><MentionText text={task.description} people={members} /></p>}
                 {drawerTab === "details" && <div className="mn-carried-from">
@@ -1011,21 +1002,24 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
                   {(task.comments || []).map((comment) => <p key={comment.id}><b>{comment.by}</b><small>{dateLabel(comment.createdAt.slice(0, 10))}</small><br /><MentionText text={comment.text} people={members} /></p>)}
                   <div><MentionField className="mn-comment-field" people={mentionPeople} maxLength="2000" placeholder="Write a comment… Type @ to mention someone" value={commentDrafts[draftKey] || ""} onChange={(event) => setCommentDrafts((drafts) => ({ ...drafts, [draftKey]: event.target.value }))} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addCarriedComment(task); } }} /><button type="button" className="btn alt" disabled={busy || !(commentDrafts[draftKey] || "").trim()} onClick={() => addCarriedComment(task)}>Comment</button></div>
                 </div>}
+                </div>
+                <aside className="mn-task-props" aria-label="Task properties">
+                  <div className="mn-prop"><span>Status</span>{ownTask(task) ? <select className={"mn-status st " + String(task.status || "Open").replace(" ", "")} aria-label="Task status" disabled={busy} value={task.status} onChange={(event) => updateCarriedStatus(task, event.target.value)}><option>Open</option><option>In Progress</option><option>Completed</option></select>                     : <span className={"pill st " + String(task.status || "Open").replace(" ", "")}>{task.status}</span>}</div>
+                  <div className="mn-prop"><span>Deadline</span><b className={"mn-prop-due" + (isOverdue(task) ? " bad" : "")}>{isOverdue(task) ? "Overdue · " : ""}{dueLabel(task.dueDate)}</b></div>
+                  <div className="mn-prop"><span>Priority</span><b><span className={"pill " + (task.priority || "Medium")}>{task.priority || "Medium"}</span></b></div>
+                  <div className="mn-prop mn-prop-wide"><span>Assignees</span><div className="mn-prop-people">{taskAssigneeIds(task).map((id) => memberOf(id) && <span key={id} className="mn-assignee"><i style={{ "--av": avatarColor(id) }}>{initials(memberOf(id).name)}</i>{memberOf(id).name}</span>)}{!taskAssigneeIds(task).some((id) => memberOf(id)) && <em>Nobody</em>}</div></div>
+                </aside>
               </article>;
               }
               const editable = canEditTask(task);
               const panel = drawerTab;
               const updateTask = (changes) => setSelected({ ...selected, tasks: selected.tasks.map((item) => item.id === task.id ? { ...item, ...changes } : item) });
               return <article id={"mn-task-" + task.id} className={"mn-task file-drop file-drop-area st-" + String(task.status || "Open").replace(" ", "") + (isOverdue(task) ? " overdue" : "") + (highlightTask === task.id ? " highlight" : "") + (fileDragTask === task.id ? " over" : "")} key={task.id} {...(editable && !busy ? fileDropProps(task) : {})}>
+              <div className="mn-task-main">
               <div className="mn-task-top">
                 {editable ? <TitleField className="mn-task-title" aria-label="Task title" maxLength="300" value={task.title} onChange={(event) => updateTask({ title: event.target.value })} /> : <p className="mn-task-title">{task.title}</p>}
-                <span className={"pill " + (task.priority || "Medium")}>{task.priority || "Medium"}</span>
               </div>
-              <div className="mn-task-meta">
-                {canEditTask(task)
-                  ? <select className={"mn-status st " + String(task.status || "Open").replace(" ", "")} aria-label="Task status" disabled={busy} value={task.status} onChange={(event) => setStatusTo(task, event.target.value)}><option>Open</option><option>In Progress</option><option>Completed</option></select>
-                  : <span className={"pill st " + String(task.status || "Open").replace(" ", "")}>{task.status}</span>}
-                <span className={"mn-due" + (isOverdue(task) ? " bad" : "")}>⏰ {isOverdue(task) ? "Overdue · " : ""}{dueLabel(task.dueDate)}</span>
+              {(task.outsideMeeting || task.createdBy || taggedMe(task) || !!task.mentions?.length) && <div className="mn-task-flags">
                 {task.outsideMeeting && (() => {
                   const day = task.addedOn || String(task.createdAt || "").slice(0, 10);
                   const when = day ? new Date(`${day}T12:00:00`) : null;
@@ -1041,26 +1035,16 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
                   {addedByMe(task) ? "Added by you" : `Added by ${task.createdByName || memberOf(task.createdBy)?.name || "member"}`}
                 </span>}
                 {taggedMe(task) && !assignedToMe(task) && <span className="mn-tagged-me">You were tagged</span>}
-                {taskAssigneeIds(task).map((id) => memberOf(id) && <span key={id} className="mn-assignee"><i style={{ "--av": avatarColor(id) }}>{initials(memberOf(id).name)}</i>{memberOf(id).name}</span>)}
                 {!!task.mentions?.length && <span className="mn-mentions" title="Tagged on this task">@ {task.mentions.map((id) => id === me?.id ? "you" : memberOf(id)?.name || "former member").join(", ")}</span>}
-              </div>
-              {drawerTabsBar(task, { files: editable || !!task.attachments?.length, comments: canManageContent || ownTask(task) || taggedMe(task), tag: editable && !!teammates.length })}
-              {panel === "details" && editable && <div className="mn-task-panel">
-                <b><Icon d={EDIT} size={14} />Edit details</b>
-                <div className="mn-task-edit">
-                  <label>Priority<select value={task.priority || "Medium"} onChange={(event) => updateTask({ priority: event.target.value })}><option>High</option><option>Medium</option><option>Low</option></select></label>
-                  {editable && <label>Assignees<MemberPicker label="Assignees" value={taskAssigneeIds(task)} members={assignableMembers(taskAssigneeIds(task))} onChange={(ids) => { if (canManageContent || ids.length) updateTask(withAssignees({}, ids)); }} /></label>}
-                  <label>Deadline<input type="datetime-local" value={localDateTime(task.dueDate)} onChange={(event) => updateTask({ dueDate: event.target.value ? new Date(event.target.value).toISOString() : "" })} /></label>
-                  {canManageContent && <button type="button" className="ic dl" onClick={() => setSelected({ ...selected, tasks: selected.tasks.filter((item) => item.id !== task.id) })}>Remove task</button>}
-                  {!canManageContent && addedByMe(task) && <button type="button" className="ic dl" disabled={busy} onClick={() => removeOwnTask(task)}>Remove task</button>}
-                </div>
               </div>}
+              {drawerTabsBar(task, { files: editable || !!task.attachments?.length, comments: canManageContent || ownTask(task) || taggedMe(task), tag: editable && !!teammates.length })}
               {panel === "details" && (editable || task.description) && <div className="mn-task-panel">
                 <b><Icon d={CONTEXT} size={14} />Description</b>
                 {editable
                   ? <MentionField as="textarea" people={mentionPeople} rows="4" maxLength="2000" value={task.description || ""} onChange={(event) => updateTask({ description: event.target.value })} placeholder="Details of the task… Type @ to mention someone." aria-label="Task description" />
                   : <p><MentionText text={task.description} people={members} /></p>}
               </div>}
+              {panel === "details" && !editable && !task.description && <p className="mn-files-empty">No description.</p>}
               {panel === "files" && <div className="mn-task-panel">
                 <b><Icon d={CLIP} size={14} />Attachments</b>
                 {!!task.attachments?.length && <ul className="mn-tiles">{task.attachments.map((file) => <li key={file.id}>
@@ -1087,6 +1071,17 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
                 {(task.comments || []).map((comment) => <p key={comment.id}><b>{comment.by}</b><small>{dateLabel(comment.createdAt.slice(0, 10))}</small><br /><MentionText text={comment.text} people={members} /></p>)}
                 <div><MentionField className="mn-comment-field" people={mentionPeople} maxLength="2000" placeholder="Write a comment… Type @ to mention someone" value={commentDrafts[task.id] || ""} onChange={(event) => setCommentDrafts((drafts) => ({ ...drafts, [task.id]: event.target.value }))} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addComment(task); } }} /><button type="button" className="btn alt" disabled={busy || !(commentDrafts[task.id] || "").trim()} onClick={() => addComment(task)}>Comment</button></div>
               </div>}
+              </div>
+              <aside className="mn-task-props" aria-label="Task properties">
+                <div className="mn-prop"><span>Status</span>{canEditTask(task) ? <select className={"mn-status st " + String(task.status || "Open").replace(" ", "")} aria-label="Task status" disabled={busy} value={task.status} onChange={(event) => setStatusTo(task, event.target.value)}><option>Open</option><option>In Progress</option><option>Completed</option></select> : <span className={"pill st " + String(task.status || "Open").replace(" ", "")}>{task.status}</span>}</div>
+                <div className="mn-prop mn-prop-wide"><span>Assignees</span>{editable ? <MemberPicker label="Assignees" value={taskAssigneeIds(task)} members={assignableMembers(taskAssigneeIds(task))} onChange={(ids) => { if (canManageContent || ids.length) updateTask(withAssignees({}, ids)); }} /> : <div className="mn-prop-people">{taskAssigneeIds(task).map((id) => memberOf(id) && <span key={id} className="mn-assignee"><i style={{ "--av": avatarColor(id) }}>{initials(memberOf(id).name)}</i>{memberOf(id).name}</span>)}{!taskAssigneeIds(task).some((id) => memberOf(id)) && <em>Nobody</em>}</div>}</div>
+                <div className="mn-prop"><span>Priority</span>{editable ? <select value={task.priority || "Medium"} onChange={(event) => updateTask({ priority: event.target.value })}><option>High</option><option>Medium</option><option>Low</option></select> : <b><span className={"pill " + (task.priority || "Medium")}>{task.priority || "Medium"}</span></b>}</div>
+                <div className="mn-prop"><span>Deadline</span>{editable ? <input type="datetime-local" value={localDateTime(task.dueDate)} onChange={(event) => updateTask({ dueDate: event.target.value ? new Date(event.target.value).toISOString() : "" })} /> : null}{(!editable || isOverdue(task)) && <b className={"mn-prop-due" + (isOverdue(task) ? " bad" : "")}>{isOverdue(task) ? "Overdue · " : ""}{dueLabel(task.dueDate)}</b>}</div>
+                {(canManageContent || addedByMe(task)) && <div className="mn-prop mn-prop-wide mn-prop-actions">
+                  {canManageContent && <button type="button" className="ic dl" onClick={() => setSelected({ ...selected, tasks: selected.tasks.filter((item) => item.id !== task.id) })}>Remove task</button>}
+                  {!canManageContent && addedByMe(task) && <button type="button" className="ic dl" disabled={busy} onClick={() => removeOwnTask(task)}>Remove task</button>}
+                </div>}
+              </aside>
             </article>;
   };
 
@@ -1224,7 +1219,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
         {(notesOffset > 0 || notesHasMore) && <div className="tools"><button type="button" className="btn alt" disabled={!notesOffset || notesLoading} onClick={() => setNotesOffset(Math.max(0, notesOffset - 50))}>Previous</button><button type="button" className="btn alt" disabled={!notesHasMore || notesLoading} onClick={() => setNotesOffset(notesOffset + 50)}>{notesLoading ? "Loading…" : "Next"}</button></div>}
         {selected && (tab === "tasks" || tab === "overview") && !!taskPeople.length && <section className="mn-people" aria-label="People">
           <h3>{taskPeople.length === 1 ? "You in this meeting" : "People"}</h3>
-          {taskPeople.map((person) => <button type="button" key={person.id} className={"mn-person" + (personOn(person.id) ? " on" : "")} aria-pressed={personOn(person.id)} onClick={() => setTaskMember(person.id)}>
+          {taskPeople.map((person) => <button type="button" key={person.id} className={"mn-person" + (personOn(person.id) ? " on" : "")} title={person.name} aria-pressed={personOn(person.id)} onClick={() => setTaskMember(person.id)}>
             <i style={{ "--av": person.id === "all" ? "#0f172a" : avatarColor(person.id) }}>{person.id === "all" ? "All" : person.id === "unassigned" ? "?" : initials(person.name)}</i>
             <span className="mn-person-main">
               <span className="mn-person-name"><b>{person.name}</b>{person.late > 0 && <em>{person.late} late</em>}</span>
