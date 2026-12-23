@@ -193,6 +193,9 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   // The note as last loaded from the server; a live refresh only replaces the open note when the
   // user has not started editing it.
   const baselineRef = useRef("");
+  // The open note as on screen now (handlers read it after awaiting the server).
+  const selectedRef = useRef(null);
+  selectedRef.current = selected;
   const openNote = (note) => {
     baselineRef.current = note ? JSON.stringify(note) : "";
     setSelected(note); setBackTo("");
@@ -317,9 +320,11 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     done();
   }, [target, notes, notesLoading, loadedKey, month, period]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const carriedFor = useRef("");
   useEffect(() => {
     let active = true;
-    setCarried([]);
+    // Another meeting: start empty. The same meeting refreshing: keep what is shown until the new list arrives.
+    if (carriedFor.current !== (selected?.id || "")) { setCarried([]); carriedFor.current = selected?.id || ""; }
     if (!selected?.id) return undefined;
     fetch(`/api/meeting-notes?carried=${encodeURIComponent(selected.id)}&date=${encodeURIComponent(selected.date)}&at=${encodeURIComponent(selected.createdAt || "")}&project=${encodeURIComponent(projectId)}`, { headers: { "x-key": keyValue } })
       .then((response) => response.ok ? response.json() : { tasks: [] })
@@ -425,8 +430,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     const result = await request({ action: "update", noteId: selected.id, title: selected.title, summary: selected.summary, transcript: selected.transcript, participantSummaries: selected.participantSummaries, tasks: selected.tasks });
     setBusy(false);
     if (!result.ok) { setError(result.error || "Could not save note"); return; }
-    openNote(result.note);
-    setNotes((items) => items.map((item) => item.id === result.note.id ? result.note : item));
+    applyNote(result.note);
     setNotice(result.taskEmailsFailed ? `Saved, but ${result.taskEmailsFailed} task assignment email(s) failed: ${result.emailErrors?.[0] || "check email settings"}` : `Note and tasks saved.${result.taskEmailsSent ? ` Assignment notification sent to ${result.taskEmailsSent} team member(s).` : ""}`);
   };
 
@@ -437,11 +441,33 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   // A team member can edit a task they are on or that they added (also when it is for someone else).
   const ownTask = (task) => assignedToMe(task) || addedByMe(task);
   const taggedMe = (task) => !!me?.id && (task?.mentions || []).includes(me.id);
-  // The server's copy of the open note after a change: the open cards and task panels stay as they are.
+  // The server's copy of the open note after a change. The tab, the member chosen, the filters and the
+  // open task panel stay as they are, and edits not saved yet are kept on top of the server's copy
+  // (comments, files, tags and reminders always come from the server).
   const applyNote = (note) => {
+    let base = null;
+    try { base = JSON.parse(baselineRef.current || "null"); } catch {}
+    const current = selectedRef.current;
     baselineRef.current = JSON.stringify(note);
-    setSelected(note);
     setNotes((items) => items.map((item) => item.id === note.id ? note : item));
+    if (!current || !base || current.id !== note.id || base.id !== note.id || JSON.stringify(current) === JSON.stringify(base)) { setSelected(note); return; }
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const SERVER_FIELDS = ["comments", "attachments", "mentions", "remindersSent"];
+    const baseTasks = new Map((base.tasks || []).map((task) => [task.id, task]));
+    const mineTasks = new Map((current.tasks || []).map((task) => [task.id, task]));
+    const tasks = (note.tasks || [])
+      .filter((task) => !(baseTasks.has(task.id) && !mineTasks.has(task.id)))
+      .map((task) => {
+        const mine = mineTasks.get(task.id), was = baseTasks.get(task.id);
+        if (!mine || !was || same(mine, was)) return task;
+        const merged = { ...task };
+        Object.keys(mine).forEach((field) => { if (!SERVER_FIELDS.includes(field) && !same(mine[field], was[field])) merged[field] = mine[field]; });
+        return merged;
+      });
+    (current.tasks || []).forEach((task) => { if (!baseTasks.has(task.id) && !tasks.some((item) => item.id === task.id)) tasks.push(task); });
+    const fields = {};
+    ["title", "summary", "transcript", "participantSummaries"].forEach((field) => { if (!same(current[field], base[field])) fields[field] = current[field]; });
+    setSelected({ ...note, ...fields, tasks });
   };
   const saveOwnTasks = async () => {
     const before = JSON.parse(baselineRef.current || "{}").tasks || [];
@@ -488,7 +514,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     const result = await request({ action: "update", noteId: updated.id, title: updated.title, summary: updated.summary, transcript: updated.transcript, participantSummaries: updated.participantSummaries, tasks: updated.tasks });
     setBusy(false);
     if (!result.ok) { setError(result.error || "Could not add task"); return false; }
-    openNote(result.note); setNotes((items) => items.map((item) => item.id === result.note.id ? result.note : item));
+    applyNote(result.note);
     const what = tasks.length === 1 ? "Task" : `${tasks.length} tasks`;
     if (result.taskEmailsFailed) setError(`${what} saved, but assignment email failed: ${result.emailErrors?.[0] || "check email settings"}`);
     else setNotice(`${what} assigned${result.taskEmailsSent ? ` and emailed to ${result.taskEmailsSent} team member(s)` : ""}.`);
@@ -514,7 +540,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     const result = await request({ action: "comment", noteId: selected.id, taskId: task.id, text });
     setBusy(false);
     if (!result.ok) { setError(result.error || "Could not add comment"); return; }
-    openNote(result.note); setNotes((items) => items.map((item) => item.id === result.note.id ? result.note : item));
+    applyNote(result.note);
     setCommentDrafts((drafts) => ({ ...drafts, [task.id]: "" }));
   };
   const tagTeammates = async (task) => {
@@ -1485,7 +1511,7 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
           <section className="mn-block"><h3>Transcript</h3><textarea disabled={!canManageContent} rows="14" maxLength="50000" value={selected.transcript || ""} onChange={(event) => setSelected({ ...selected, transcript: event.target.value })} placeholder="No transcript was saved with this note." /></section>
         </div>}
 
-        {(editAccess || hasOwnEditable) && (canManageContent || JSON.stringify(selected) !== baselineRef.current) && <footer className="mn-save">
+        {!drawerTask && (editAccess || hasOwnEditable) && (canManageContent || JSON.stringify(selected) !== baselineRef.current) && <footer className="mn-save">
           <span>{JSON.stringify(selected) !== baselineRef.current ? "You have unsaved changes" : "All changes saved"}</span>
           <button className="btn" disabled={busy || JSON.stringify(selected) === baselineRef.current} onClick={save}>{busy ? "Saving…" : "Save changes"}</button>
         </footer>}
