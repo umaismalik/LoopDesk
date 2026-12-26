@@ -3,7 +3,7 @@ import crypto from "crypto";
 import { SEED } from "../../../lib/seed";
 import { sendEmail } from "../../../lib/email";
 import { getWorkspaceMemberCount, loadDb, loadLoginDb, loadPublicFlowDb, loadProjectTicketIds, loadClientTickets, deleteTicketFiles, loadTicketSummaries, loadTicketAccess, loadMeetingTaskRows, saveDb, createLoginSession, putFile, getFile, delFile, fileUploadUrl, fileViewUrl, fileStart, remote, savePushSubscription, removePushSubscriptions } from "../../../lib/store";
-import { check } from "../../../lib/reminders";
+import { check, tickReminders } from "../../../lib/reminders";
 import { carriedOverTasks, monthlyReport, rowsOfNotes } from "../../../lib/meeting-report";
 import { MAX_TASK_ASSIGNEES, isTaskAssignee, taskAssigneeIds, withAssignees } from "../../../lib/task-assignees";
 import { liveRequest, bumpProjectVersion } from "../../../lib/live-api";
@@ -532,16 +532,18 @@ async function h(req, p, m) {
   const u = new URL(req.url), r = p[0];
   if (r === "cron") {
     if (!process.env.CRON_SECRET || req.headers.get("authorization") !== "Bearer " + process.env.CRON_SECRET) return J({ error: "denied" }, 401);
-    await check();
+    const reminders = await check();
     // DocuTect sync events that could not be delivered earlier are retried here as well.
     await deliverDocutectOutbox().catch((error) => console.warn("DocuTect sync retry failed:", error?.message || error));
-    return J({ ok: true });
+    return J({ ok: true, reminders });
   }
   // DocuTect ticket sync: signed server-to-server calls, no user session (see lib/docutect-sync.js).
   if (r === "integrations" && p[1] === "docutect" && m === "POST") return docutectWebhook(req);
   const key = req.headers.get("x-key");
   // Live-update polling and team chat use a lightweight session check, not the workspace load.
-  if (r === "pulse" || r === "chat") return liveRequest(req, r, m, key, u);
+  if (r === "chat") return liveRequest(req, r, m, key, u);
+  // Every open browser polls pulse; about once a minute one of those polls also runs the reminder check.
+  if (r === "pulse") return (await Promise.all([liveRequest(req, r, m, key, u), key ? tickReminders().catch(() => {}) : null]))[0];
   // Cloud meeting transcription and AI-filled member cards (see lib/meeting-ai.js).
   if (r === "meeting-ai") return meetingAiRequest(req, m, key, u);
   // Public self sign-up creates a new company workspace (see lib/signup-api.js).
