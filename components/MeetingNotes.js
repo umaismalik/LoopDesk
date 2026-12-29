@@ -62,7 +62,7 @@ const TAG = "M16 8a4 4 0 10-1.6 3.2M16 8v1.5a2.5 2.5 0 005 0V8a9 9 0 10-3.5 7.1"
 const CLIP = "M21.4 11.1l-9.2 9.2a6 6 0 01-8.5-8.5l9.2-9.2a4 4 0 015.7 5.7l-9.2 9.2a2 2 0 01-2.8-2.8l8.5-8.5";
 const COMMENT = "M21 12a8 8 0 01-11.6 7.1L4 20l1-4.6A8 8 0 1121 12z";
 const TASK_STATUSES = ["Open", "In Progress", "Completed"];
-const TASK_FILTERS = [["all", "All"], ["open", "Open"], ["progress", "In progress"], ["done", "Done"], ["late", "Overdue"], ["earlier", "From earlier"]];
+const TASK_FILTERS = [["all", "All"], ["open", "Open"], ["progress", "In progress"], ["late", "Overdue"], ["earlier", "From earlier"]];
 // A task's status as a circle: empty when open, half filled in progress, a tick when completed.
 const StatusIcon = ({ status }) => status === "Completed"
   ? <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="10" style={{ fill: "var(--ok)" }} /><path d="M7.5 12.5l3 3 6-6.5" fill="none" stroke="#fff" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
@@ -335,11 +335,6 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   const periodStart = period === "week" ? weekStart : `${month}-01`;
   const periodEnd = period === "week" ? addDays(weekStart, 6) : (() => { const [y, m] = month.split("-").map(Number); return `${month}-${String(new Date(y, m, 0).getDate()).padStart(2, "0")}`; })();
   const carriedPending = carried.filter((task) => task.status !== "Completed");
-  const carriedByMember = (() => {
-    const groups = new Map();
-    carriedPending.forEach((task) => taskAssigneeIds(task).forEach((memberId) => groups.set(memberId, [...(groups.get(memberId) || []), task])));
-    return [...groups.entries()].map(([memberId, tasks]) => ({ memberId, tasks }));
-  })();
   const updateCarriedStatus = async (task, status) => {
     setBusy(true); setError("");
     const result = await request({ action: "task-status", noteId: task.origin.noteId, taskId: task.id, status });
@@ -361,10 +356,6 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
     setNotes((items) => items.map((item) => item.id === result.note.id ? result.note : item));
     setCommentDrafts((drafts) => ({ ...drafts, [draftKey]: "" }));
     setCarriedVersion((version) => version + 1);
-  };
-  // From the summary of earlier tasks: show that member's tasks in the Tasks tab.
-  const showMemberTasks = (memberId) => {
-    setTab("tasks"); setTaskMember(memberId); setTaskFilter("all");
   };
   // A task opened in the side panel starts on its Details tab.
   useEffect(() => { setDrawerTab("details"); }, [drawerKey]);
@@ -878,7 +869,6 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
   const passTaskFilter = (task, filter) => filter === "all"
     || (filter === "open" && (task.status || "Open") === "Open")
     || (filter === "progress" && task.status === "In Progress")
-    || (filter === "done" && task.status === "Completed")
     || (filter === "late" && isOverdue(task))
     || (filter === "earlier" && task.carriedCard && task.status !== "Completed");
   const taskQ = taskQuery.trim().toLowerCase();
@@ -1284,33 +1274,6 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
           <label>Deadline <small>(optional)</small><input type="datetime-local" value={taskDeadline} onChange={(event) => setTaskDeadline(event.target.value)} /></label>
           <div className="mn-add-actions"><button type="button" className="btn alt" disabled={busy} onClick={() => setAddOpen(false)}>Cancel</button><button className="btn" disabled={busy || !taskTitle.trim()}>{busy ? "Saving…" : "Add task"}</button></div>
         </form>}
-
-        {canManageContent && !!carriedPending.length && (tab === "overview" || tab === "tasks") && (() => {
-          const overdueCount = carriedPending.filter(isOverdue).length;
-          const shown = carriedByMember.slice(0, 4);
-          return <details className="mn-earlier">
-          <summary>
-            <span className="mn-earlier-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg></span>
-            <span className="mn-earlier-text"><b>{carriedPending.length} task{carriedPending.length === 1 ? "" : "s"} pending</b><small>from earlier meetings</small></span>
-            {overdueCount > 0 && <em className="mn-earlier-late">{overdueCount} overdue</em>}
-            <span className="mn-earlier-faces" aria-label={`${carriedByMember.length} member${carriedByMember.length === 1 ? "" : "s"}`}>
-              {shown.map(({ memberId }) => <i key={memberId} style={{ "--av": avatarColor(memberId) }} title={memberOf(memberId)?.name || "Former member"}>{initials(memberOf(memberId)?.name || "?")}</i>)}
-              {carriedByMember.length > shown.length && <i className="more">+{carriedByMember.length - shown.length}</i>}
-            </span>
-            <span className="mn-chevron"><Icon d={CHEVRON} /></span>
-          </summary>
-          <div className="mn-earlier-body">
-            {carriedByMember.map(({ memberId, tasks }) => {
-              const late = tasks.filter(isOverdue).length;
-              return <button type="button" key={memberId} className={"mn-earlier-chip" + (late ? " late" : "")} onClick={() => showMemberTasks(memberId)} title={late ? `${late} overdue` : "See tasks"}>
-                <i style={{ "--av": avatarColor(memberId) }}>{initials(memberOf(memberId)?.name || "?")}</i>
-                <span>{memberOf(memberId)?.name || "Former member"}</span>
-                <b>{tasks.length}</b>
-              </button>;
-            })}
-          </div>
-        </details>;
-        })()}
 
         {tab === "overview" && (() => {
           const points = keyPointsOf(selected.summary);
