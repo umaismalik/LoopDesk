@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "test:storage": "node --test tests/normalized-store.test.cjs",
-    "test:speech": "node --test tests/speech.test.mjs"
+    "test:speech": "node --test tests/speech.test.mjs tests/meeting-cards.test.mjs tests/names.test.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.8.0",

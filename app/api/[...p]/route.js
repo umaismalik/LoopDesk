@@ -1326,7 +1326,7 @@ async function h(req, p, m) {
         const attendee = d.members.find((member) => member.id === String(b.memberId || "") && member.status !== "disabled" && project.members.some((entry) => entry.memberId === member.id && entry.status !== "disabled"));
         if (!attendee?.email) return J({ error: "The identified team member is not on this meeting roster" }, 400);
         const tasks = Array.isArray(b.tasks)
-          ? [...new Set(b.tasks.slice(0, 10).map((task) => String(task).trim().slice(0, 500)).filter(Boolean))]
+          ? [...new Set(b.tasks.slice(0, 20).map((task) => String(task).trim().slice(0, 500)).filter(Boolean))]
           : [];
         if (!tasks.length) return J({ ok: true, sent: false, skipped: true });
 
@@ -1363,8 +1363,8 @@ async function h(req, p, m) {
         const cleanLines = (value, limit) => Array.isArray(value)
           ? [...new Set(value.slice(0, limit).map((line) => String(line).trim().slice(0, 500)).filter(Boolean))]
           : [];
-        const points = cleanLines(b.points, 10);
-        const tasks = cleanLines(b.tasks, 10);
+        const points = cleanLines(b.points, 20);
+        const tasks = cleanLines(b.tasks, 20);
         if (!points.length && !tasks.length) return J({ error: "Add at least one key point or action item before sharing" }, 400);
         const priority = ["High", "Medium", "Low"].includes(b.priority) ? b.priority : "Medium";
         const content = JSON.stringify({ points, tasks, priority });
@@ -1415,8 +1415,8 @@ async function h(req, p, m) {
           return {
             memberId: attendee.id,
             name: attendee.name,
-            points: cleanLines(summary.points, 10),
-            tasks: cleanLines(summary.tasks, 10),
+            points: cleanLines(summary.points, 20),
+            tasks: cleanLines(summary.tasks, 20),
             description: String(summary.description || "").trim().slice(0, 2000),
             priority: ["High", "Medium", "Low"].includes(summary.priority) ? summary.priority : "Medium",
           };
@@ -1606,7 +1606,7 @@ async function h(req, p, m) {
           return {
             memberId: member.id,
             name: member.name,
-            points: cleanLines(card.points, 10, 500),
+            points: cleanLines(card.points, 20, 500),
             tasks: cleanLines(card.tasks, 20, 500),
             description: String(card.description || "").trim().slice(0, 2000),
             priority: ["High", "Medium", "Low"].includes(card.priority) ? card.priority : "Medium",

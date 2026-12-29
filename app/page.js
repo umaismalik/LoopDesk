@@ -7,6 +7,7 @@ import dynamic from "next/dynamic";
 import { generateEnglishKeyPoints, generateMeetingParticipantCards } from "../lib/local-transcription";
 import { cloudTranscriptionStatus } from "../lib/cloud-transcription";
 import { LiveTranscription, mergeCards } from "../lib/live-transcription";
+import { replaceHeardCards } from "../lib/meeting-cards";
 import { TabAudioError, canShareTabAudio, captureMeetingAudio } from "../lib/meeting-audio";
 import { deleteSession, listSessions } from "../lib/recording-store";
 import Dashboard from "./dashboard";
@@ -114,26 +115,6 @@ const preloadScreens = (platformAdmin) => {
 };
 // A recording clip's preview URLs (one per recording file).
 const revokeClip = (clip) => (clip.urls || (clip.url ? [clip.url] : [])).forEach((url) => URL.revokeObjectURL(url));
-const mergeVoiceCards = (existing, incoming) => {
-  const cards = new Map(existing.map((card) => [card.memberId, card]));
-  incoming.forEach((card) => {
-    const previous = cards.get(card.memberId);
-    const tasks = [...new Set([...(previous?.tasks || []), ...(card.tasks || [])])].slice(0, 20);
-    const dismissed = [...new Set([...(previous?.dismissed || []), ...(card.dismissed || [])])];
-    cards.set(card.memberId, {
-      ...previous, ...card,
-      points: [...new Set([...(previous?.points || []), ...(card.points || [])])].slice(0, 20),
-      tasks,
-      // Tasks heard in the recording wait here until the lead approves (✓) or dismisses (✕) each one.
-      suggested: [...new Set([...(previous?.suggested || []), ...(card.suggested || [])])].filter((line) => line.trim() && !tasks.includes(line) && !dismissed.includes(line)).slice(0, 20),
-      dismissed,
-      priority: card.priority || previous?.priority || "Medium",
-    });
-  });
-  return [...cards.values()];
-};
-// Cards from a recording: their tasks are only suggestions until the lead approves them.
-const asSuggested = (cards) => cards.map((card) => ({ ...card, suggested: card.tasks || [], tasks: [] }));
 let jitsiApiScriptPromise;
 function JitsiMeetingEmbed({ roomUrl, title }) {
   const containerRef = useRef(null);
@@ -1208,11 +1189,9 @@ export default function Page() {
   };
   const saveMeetingNotes = async () => {
     if (!meetingSelected || !canEditMeetingContent) return;
-    const pending = participantSummaries.reduce((count, card) => count + (card.suggested || []).length, 0);
-    if (pending && !confirm(`${pending} suggested task${pending === 1 ? " is" : "s are"} not approved yet and will not be created. Save anyway?`)) return;
     setMeetingError(""); setMeetingNotice(""); setMeetingBusy(true);
     try {
-      const cards = participantSummaries.map(({ suggested, dismissed, ...card }) => card);
+      const cards = participantSummaries.map(({ dismissed, ...card }) => card);
       const transcript = recordingClips.length && !recordingSaved ? recordingTranscript.trim() : "";
       const r = await api("meetings", { action: "notes", id: meetingSelected.id, occurrenceDate: meetingSelected.occurrenceDate, notes: meetingDraft, participantSummaries: cards, transcript }, key, projectId);
       if (!r.ok) { setMeetingError(r.error || "Could not save meeting notes"); return; }
@@ -1221,7 +1200,7 @@ export default function Page() {
         recordingNotesStartRef.current = null;
         setRecordingSaved(true);
       }
-      setParticipantSummaries((items) => items.map((card) => ({ ...card, suggested: [], dismissed: [] })));
+      setParticipantSummaries((items) => items.map((card) => ({ ...card, dismissed: [] })));
       const saved = { ...meetingSelected, notes: meetingDraft, participantSummaries };
       setMeetingSelected(saved);
       setMeetings((items) => items.map((item) => item.id === saved.id && item.occurrenceDate === saved.occurrenceDate ? saved : item));
@@ -1292,14 +1271,11 @@ export default function Page() {
   const applyLiveView = useCallback((view) => {
     const applied = liveAppliedRef.current;
     const previousCards = applied.cards, previousNotes = applied.notes;
-    const viewCards = asSuggested(view.cards);
+    const viewCards = view.cards.map((card) => ({ ...card, priority: card.priority || "Medium" }));
     applied.cards = viewCards; applied.notes = view.notes;
     setRecordingTranscript([applied.transcriptBase, view.transcript].filter(Boolean).join("\n\n"));
     setRecordingCards(mergeCards([applied.cardsBase, view.cards]));
-    setParticipantSummaries((items) => mergeVoiceCards(items.map((card) => {
-      const old = previousCards.find((item) => item.memberId === card.memberId);
-      return old ? { ...card, points: (card.points || []).filter((line) => !old.points.includes(line)), suggested: (card.suggested || []).filter((line) => !old.suggested.includes(line)) } : card;
-    }), viewCards.map((card) => ({ ...card, priority: card.priority || "Medium" }))));
+    setParticipantSummaries((items) => replaceHeardCards(items, previousCards, viewCards));
     setMeetingDraft((draft) => {
       const base = previousNotes && draft.includes(previousNotes) ? draft.replace(previousNotes, "").replace(/\n{3,}/g, "\n\n").trim() : draft.trimEnd();
       return view.notes ? `${base ? `${base}\n\n` : ""}${view.notes}` : base;
@@ -1528,6 +1504,7 @@ export default function Page() {
     if (!confirm("Discard this recording and its notes? This cannot be undone.")) return;
     recordingClips.forEach((clip) => { revokeClip(clip); deleteSession(clip.id); });
     if (recordingNotesStartRef.current !== null) setMeetingDraft(recordingNotesStartRef.current);
+    setParticipantSummaries((items) => replaceHeardCards(items, recordingCards, []).map((card) => ({ ...card, dismissed: [] })));
     recordingNotesStartRef.current = null;
     aiNotesRef.current = "";
     setRecordingClips([]);
@@ -2003,8 +1980,8 @@ export default function Page() {
                   setMeetingDraft(keyPoints ? (baseNotes.trim() ? `${baseNotes.trimEnd()}\n\n` : "") + keyPoints : baseNotes);
                   const suggestions = generateMeetingParticipantCards(transcript, voiceAttendees, selectedMeetingMemberId);
                   setRecordingCards((previous) => suggestions.map((card) => ({ ...card, priority: previous.find((item) => item.memberId === card.memberId)?.priority || "Medium" })));
+                  setParticipantSummaries((previous) => replaceHeardCards(previous, recordingCards, suggestions));
                   if (suggestions.length) {
-                    setParticipantSummaries((previous) => mergeVoiceCards(previous, asSuggested(suggestions)));
                     setSelectedMeetingMemberId(suggestions[0].memberId);
                     setMeetingCardView("selected");
                   }
@@ -2039,16 +2016,6 @@ export default function Page() {
                       <label>Task description / context<textarea disabled={!canEditMeetingContent || (!["Admin", "Collaborator"].includes(me.role) && card.memberId !== me.id)} rows="2" value={card.description || ""} onChange={(event) => setParticipantSummaries((items) => items.map((item) => item.memberId === card.memberId ? { ...item, description: event.target.value } : item))} placeholder="Add notes or context for the assigned task" /></label>
                       <label>Priority for upcoming tasks<select disabled={!canEditMeetingContent || (!["Admin", "Collaborator"].includes(me.role) && card.memberId !== me.id)} value={card.priority || "Medium"} onChange={(event) => setParticipantSummaries((items) => items.map((item) => item.memberId === card.memberId ? { ...item, priority: event.target.value } : item))}><option>High</option><option>Medium</option><option>Low</option></select></label>
                       <label>Next tasks (one per line)<textarea disabled={!canEditMeetingContent || (!["Admin", "Collaborator"].includes(me.role) && card.memberId !== me.id)} rows="2" value={(card.tasks || []).join("\n")} onChange={(event) => setParticipantSummaries((items) => items.map((item) => item.memberId === card.memberId ? { ...item, tasks: event.target.value.split("\n") } : item))} placeholder="Write the next action; details and deadline can be managed in Team Tasks" /></label>
-                      {!!(card.suggested || []).length && <div className="meeting-suggested">
-                        <b>Suggested tasks from the recording <small>Only approved (✓) tasks are created</small></b>
-                        {card.suggested.map((line) => <div key={line} className="meeting-suggested-row">
-                          <span>{line}</span>
-                          {canEditMeetingContent && ["Admin", "Collaborator"].includes(me.role) && <>
-                            <button type="button" className="ok" title="Approve: create this task" aria-label={`Approve task: ${line}`} onClick={() => setParticipantSummaries((items) => items.map((item) => item.memberId === card.memberId ? { ...item, tasks: [...(item.tasks || []).filter(Boolean), line], suggested: item.suggested.filter((entry) => entry !== line) } : item))}>✓</button>
-                            <button type="button" className="no" title="Dismiss" aria-label={`Dismiss task: ${line}`} onClick={() => setParticipantSummaries((items) => items.map((item) => item.memberId === card.memberId ? { ...item, suggested: item.suggested.filter((entry) => entry !== line), dismissed: [...(item.dismissed || []), line] } : item))}>✕</button>
-                          </>}
-                        </div>)}
-                      </div>}
                     </article>;
                   })}
                     {!selectedMeetingMemberId && <div className="meeting-member-empty"><b>Ready for the next update?</b><span>Click a team member's card above, or start recording and their turn will be selected when their name is recognized.</span></div>}
@@ -2103,7 +2070,7 @@ export default function Page() {
                     <span className={"meeting-record-status " + recordingState} aria-live="polite">{recordingState === "recording" ? `Recording · ${Math.floor(recordingSeconds / 60)}:${String(recordingSeconds % 60).padStart(2, "0")} · ${transcriptionProgress || "Listening…"}` : recordingState === "paused" ? `Recording paused · ${Math.floor(recordingSeconds / 60)}:${String(recordingSeconds % 60).padStart(2, "0")} · ${transcriptionProgress}` : recordingState === "transcribing" ? transcriptionProgress || "Finishing the notes…" : "Speak in Urdu, English or a mix. Review the transcript and member cards before saving."}</span>
                   </div>
                   {!!recordingClips.length && <div className="meeting-audio-preview"><span>Recording clips ({recordingClips.length})</span><div>{recordingClips.map((clip, index) => <div key={clip.id}><label>Clip {index + 1}</label>{clip.urls.map((url, part) => <audio key={url} controls preload="metadata" src={url} title={clip.urls.length > 1 ? `Part ${part + 1}` : undefined}>Audio preview unavailable in this browser.</audio>)}</div>)}</div></div>}
-                  {!!recordingClips.length && !recordingSaved && recordingState === "idle" && <div className="meeting-record-save"><span>Recording finished. Check the member cards, approve the suggested tasks (✓), then press <b>Save notes</b>. Everything is saved in this meeting's one entry; the audio itself is not uploaded.</span><div><button className="btn alt" disabled={meetingBusy} onClick={cancelRecordingNotes}>Discard recording</button></div></div>}
+                  {!!recordingClips.length && !recordingSaved && recordingState === "idle" && <div className="meeting-record-save"><span>Recording finished. Check the member cards and correct or remove any task that was heard wrongly, then press <b>Save notes</b>: every task on a card is created and emailed to its member. Everything is saved in this meeting's one entry; the audio itself is not uploaded.</span><div><button className="btn alt" disabled={meetingBusy} onClick={cancelRecordingNotes}>Discard recording</button></div></div>}
                   {meetingVoiceError && <div className="meeting-alert meeting-voice-alert" role="alert"><b>Voice note unavailable</b><span>{meetingVoiceError}</span></div>}
                 </section>
               </aside>
