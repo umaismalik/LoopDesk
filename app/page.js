@@ -556,6 +556,7 @@ export default function Page() {
   // Online meetings: also record the meeting tab's audio (the other members' voices), mixed with the mic.
   const [recordTabAudio, setRecordTabAudio] = useState(() => { try { return localStorage.getItem("rw-tab-audio") !== "0"; } catch { return true; } });
   const [tabAudioOn, setTabAudioOn] = useState(false);
+  const [tabSilent, setTabSilent] = useState(false);
   const [tabAudioSupported, setTabAudioSupported] = useState(false);
   useEffect(() => { setTabAudioSupported(canShareTabAudio()); }, []);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
@@ -1391,12 +1392,15 @@ export default function Page() {
       const withTab = recordTabAudio && tabAudioSupported;
       capture = await captureMeetingAudio({
         withTab,
+        ownTab: meetingSelected?.roomProvider === "jitsi" && conferenceJoined,
         onMicLost: () => liveRecordingRef.current?.onMicLost(),
+        onTabSound: (heard) => setTabSilent(!heard),
         onTabEnded: () => { setTabAudioOn(false); setMeetingNotice("The meeting tab stopped being shared, so only the microphone is recording now. To record the other members again, finish this clip and start another."); },
       });
       const stream = capture.stream;
       recordingStreamRef.current = capture;
       setTabAudioOn(capture.tabShared);
+      setTabSilent(false);
       if (recordingSaved || !recordingClips.length) recordingNotesStartRef.current = meetingDraft;
       manualFocusRef.current = selectedMeetingMemberId;
       beginLiveClip(recordingSaved);
@@ -2084,6 +2088,8 @@ export default function Page() {
                     </label>}
                     {recordingState === "idle" && (!recordingNoteId || recordingSaved) && <button className="btn meeting-record-button" disabled={!["Admin", "Collaborator"].includes(me.role)} onClick={startMeetingRecording}>{hasRecordedVoiceNote ? "Record another clip" : recordTabAudio && tabAudioSupported ? "Start recording (mic + meeting)" : "Start microphone recording"}</button>}
                     {recordingState !== "idle" && recordingState !== "transcribing" && <p className={"meeting-tab-audio-state" + (tabAudioOn ? " on" : "")}>{tabAudioOn ? "Recording your microphone and the meeting tab (everyone's voice)." : "Recording your microphone only."}</p>}
+                    {recordingState === "recording" && tabAudioOn && tabSilent && <p className="meeting-transcription-warning" role="alert">No sound is coming from the shared tab. If other members are talking, their voices are not being recorded: finish this clip and start another, choose the Google Meet tab and turn on "Also share tab audio".</p>}
+                    {recordingState !== "idle" && transcriptionInfo?.uncleaned && <p className="meeting-transcription-warning">The AI that cleans up the transcript is not answering (usually its free limit is used up), so the newest text is unedited and may contain mistakes.</p>}
                     {recordingState === "recording" && <>
                       <button className="btn alt meeting-record-button" onClick={pauseMeetingRecording}>Pause</button>
                       <button className="btn meeting-record-button recording" onClick={stopMeetingRecording}>Finish & transcribe</button>
