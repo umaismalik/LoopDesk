@@ -113,8 +113,6 @@ const preloadScreens = (platformAdmin) => {
   if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: 4000 });
   else setTimeout(run, 1500);
 };
-// A recording clip's preview URLs (one per recording file).
-const revokeClip = (clip) => (clip.urls || (clip.url ? [clip.url] : [])).forEach((url) => URL.revokeObjectURL(url));
 let jitsiApiScriptPromise;
 function JitsiMeetingEmbed({ roomUrl, title }) {
   const containerRef = useRef(null);
@@ -584,7 +582,6 @@ export default function Page() {
   // without touching what people typed themselves.
   const liveAppliedRef = useRef({ transcriptBase: "", cardsBase: [], aiBase: "", cards: [], notes: "" });
   useEffect(() => { recordingClipsRef.current = recordingClips; }, [recordingClips]);
-  useEffect(() => () => recordingClipsRef.current.forEach(revokeClip), []);
   useEffect(() => () => {
     clearInterval(recordingTimerRef.current);
     // The recording stays saved in this browser and can be recovered from the Meetings screen.
@@ -1214,7 +1211,7 @@ export default function Page() {
   // Recording or unsaved clips pin the user to the open meeting so captured audio is not lost.
   const meetingLocked = recordingState !== "idle" || (!!recordingClips.length && !recordingSaved);
   const resetMeetingSession = () => {
-    setRecordingTranscript(""); recordingClips.forEach(revokeClip); setRecordingClips([]);
+    setRecordingTranscript(""); setRecordingClips([]);
     setRecordingSaved(false); setRecordingNoteId(""); setRecordingCards([]); setConferenceJoined(false);
     setMeetingError(""); setMeetingNotice(""); setMeetingVoiceError(""); setHasRecordedVoiceNote(false);
     setRecordingSeconds(0); aiNotesRef.current = "";
@@ -1300,7 +1297,7 @@ export default function Page() {
     applyLiveView(result);
     const applied = liveAppliedRef.current;
     if (result.ai && result.notes) aiNotesRef.current = [applied.aiBase, result.notes].filter(Boolean).join("\n\n");
-    const clip = { id: live.id, audioFiles: result.audioFiles, urls: result.audioFiles.map((blob) => URL.createObjectURL(blob)), transcript: result.transcript || " " };
+    const clip = { id: live.id, audioFiles: result.audioFiles, transcript: result.transcript || " " };
     setRecordingClips((clips) => [...clips.filter((item) => item.id !== clip.id), clip]);
     setHasRecordedVoiceNote(true);
     setRecordingState("idle");
@@ -1342,7 +1339,6 @@ export default function Page() {
     setMeetingVoiceError("");
     setMeetingError("");
     if (recordingSaved) {
-      recordingClips.forEach(revokeClip);
       setRecordingClips([]);
       setRecordingTranscript("");
       setRecordingCards([]);
@@ -1502,7 +1498,7 @@ export default function Page() {
   };
   const cancelRecordingNotes = () => {
     if (!confirm("Discard this recording and its notes? This cannot be undone.")) return;
-    recordingClips.forEach((clip) => { revokeClip(clip); deleteSession(clip.id); });
+    recordingClips.forEach((clip) => deleteSession(clip.id));
     if (recordingNotesStartRef.current !== null) setMeetingDraft(recordingNotesStartRef.current);
     setParticipantSummaries((items) => replaceHeardCards(items, recordingCards, []).map((card) => ({ ...card, dismissed: [] })));
     recordingNotesStartRef.current = null;
@@ -2069,7 +2065,6 @@ export default function Page() {
                     {recordingState !== "idle" && <p className="meeting-invite-hint">The recording is saved on this computer as it goes. If the internet drops it keeps recording and catches up when the connection is back. Keep this tab open until the notes are ready.</p>}
                     <span className={"meeting-record-status " + recordingState} aria-live="polite">{recordingState === "recording" ? `Recording · ${Math.floor(recordingSeconds / 60)}:${String(recordingSeconds % 60).padStart(2, "0")} · ${transcriptionProgress || "Listening…"}` : recordingState === "paused" ? `Recording paused · ${Math.floor(recordingSeconds / 60)}:${String(recordingSeconds % 60).padStart(2, "0")} · ${transcriptionProgress}` : recordingState === "transcribing" ? transcriptionProgress || "Finishing the notes…" : "Speak in Urdu, English or a mix. Review the transcript and member cards before saving."}</span>
                   </div>
-                  {!!recordingClips.length && <div className="meeting-audio-preview"><span>Recording clips ({recordingClips.length})</span><div>{recordingClips.map((clip, index) => <div key={clip.id}><label>Clip {index + 1}</label>{clip.urls.map((url, part) => <audio key={url} controls preload="metadata" src={url} title={clip.urls.length > 1 ? `Part ${part + 1}` : undefined}>Audio preview unavailable in this browser.</audio>)}</div>)}</div></div>}
                   {!!recordingClips.length && !recordingSaved && recordingState === "idle" && <div className="meeting-record-save"><span>Recording finished. Check the member cards and correct or remove any task that was heard wrongly, then press <b>Save notes</b>: every task on a card is created and emailed to its member. Everything is saved in this meeting's one entry; the audio itself is not uploaded.</span><div><button className="btn alt" disabled={meetingBusy} onClick={cancelRecordingNotes}>Discard recording</button></div></div>}
                   {meetingVoiceError && <div className="meeting-alert meeting-voice-alert" role="alert"><b>Voice note unavailable</b><span>{meetingVoiceError}</span></div>}
                 </section>

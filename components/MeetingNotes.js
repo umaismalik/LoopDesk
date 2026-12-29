@@ -1261,11 +1261,6 @@ export default function MeetingNotes({ projectId, keyValue, members, canDelete, 
           <input className="mn-title" disabled={!canManageContent || isTaskList} maxLength="160" value={isTaskList ? WAITING_TITLE : selected.title} onChange={(event) => setSelected({ ...selected, title: event.target.value })} aria-label="Note title" />
           <div className="mn-detail-meta">
             <span>📅 {dateLabel(selected.date)}</span>
-            {selected.createdByName && <span className="mn-by"><i style={{ "--av": avatarColor(selected.createdBy || selected.createdByName) }}>{initials(selected.createdByName)}</i>{selected.createdByName}</span>}
-            {!isTaskList && !!selected.participantSummaries?.length && <span className="mn-faces" aria-label={`${selected.participantSummaries.length} member${selected.participantSummaries.length === 1 ? "" : "s"} in this meeting`}>
-              {selected.participantSummaries.slice(0, 5).map((card) => <i key={card.memberId} style={{ "--av": avatarColor(card.memberId) }} title={card.name}>{initials(card.name)}</i>)}
-              {selected.participantSummaries.length > 5 && <i className="more">+{selected.participantSummaries.length - 5}</i>}
-            </span>}
             {selectedTasks.length > 0 && <span className="mn-ring" style={{ "--pct": `${Math.round((selectedDone / selectedTasks.length) * 100)}%` }}><i />{selectedDone}/{selectedTasks.length} done</span>}
             {canDelete && !isTaskList && <button type="button" className="ic dl" disabled={busy} onClick={deleteNote}>Delete</button>}
             {canManageContent && isTaskList && !!selectedTasks.length && (() => {

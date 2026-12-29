@@ -621,9 +621,6 @@ button.mn-trow-status:hover svg{transform:scale(1.1)}
 @media (max-width:640px){.mn-tt-tiles{grid-template-columns:repeat(3,minmax(0,1fr))}.mn-tt-progress{grid-column:1/-1}.mn-tt-tiles>button b{font-size:19px}}
 
 /* ==== Notes tab: read first, edit on click ==== */
-.mn-faces{display:inline-flex;align-items:center;padding-left:6px}
-.mn-faces i{display:grid;place-items:center;width:26px;height:26px;margin-left:-6px;border-radius:50%;border:2px solid var(--card);background:var(--av);color:#fff;font-size:9.5px;font-style:normal;font-weight:700}
-.mn-faces i.more{background:var(--bg-2);color:var(--ink-2)}
 .mn-notes{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}
 .mn-notes-main{flex:999 1 520px;min-width:0;display:grid;gap:16px}
 .mn-notes-side{flex:1 1 260px;min-width:0;display:grid;gap:12px}
