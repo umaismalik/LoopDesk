@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { createMemberSession, diffTables, fromTables, hasNormalizedData, loadPublicFlowState, loadWorkspaceMemberCount, saveNormalizedState, toTables } = require("../lib/normalized-store.cjs");
+const { createMemberSession, diffTables, fromTables, hasNormalizedData, loadPublicFlowState, loadWorkspaceMemberCount, saveNormalizedState, saveTaskReminders, toTables } = require("../lib/normalized-store.cjs");
 
 const sampleWorkspace = () => ({
   organizations: [{ id: "org-1", name: "Example", adminIds: ["member-1"] }],
@@ -305,4 +305,23 @@ test("public invite lookups retry gateway errors but not client errors", async (
   } finally {
     global.fetch = originalFetch;
   }
+});
+
+test("recording a sent reminder keeps the task's stored position", async () => {
+  const row = { note_id: "note-1", task_id: "task-4", assignee_id: "member-1", due_at: "2026-12-29T12:00:00.000Z", status: "Open", position: 3, payload: { id: "task-4", title: "Q/A", remindersSent: ["24h"] } };
+  const originalFetch = global.fetch;
+  let changes;
+  global.fetch = async (_url, options) => { changes = JSON.parse(options.body).changes; return new Response("null", { status: 200 }); };
+  try {
+    // due_time is computed by load_reminder_state and is not a table column.
+    const saved = await saveTaskReminders("https://example.supabase.co", "key", { ...row, due_time: "2026-12-29T12:00:00Z" }, ["24h", "12h", "2h"]);
+    assert.deepEqual(changes.expected.meeting_note_tasks, [row]);
+    assert.deepEqual(changes.upserts.meeting_note_tasks, [{ ...row, payload: { ...row.payload, remindersSent: ["24h", "12h", "2h"] } }]);
+    assert.deepEqual(saved, changes.upserts.meeting_note_tasks[0]);
+  } finally {
+    global.fetch = originalFetch;
+  }
+  // The general save renumbers a lone due task to 0, which the database refuses as a concurrent update.
+  const hydrated = fromTables({ meeting_notes: [{ id: "note-1", project_id: "p", payload: {} }], meeting_note_tasks: [row] });
+  assert.equal(toTables(hydrated).meeting_note_tasks[0].position, 0);
 });
